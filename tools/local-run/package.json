@@ -3,8 +3,17 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/run.ts" },
-  "bin": { "diffy-local": "./src/main.ts" },
-  "scripts": { "start": "tsx src/main.ts" },
-  "dependencies": { "@diffy/core": "workspace:*", "@diffy/store-sqlite": "workspace:*" }
+  "exports": {
+    ".": "./src/run.ts"
+  },
+  "bin": {
+    "diffy-local": "./src/main.ts"
+  },
+  "scripts": {
+    "start": "tsx --env-file-if-exists=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@diffy/core": "workspace:*",
+    "@diffy/store-sqlite": "workspace:*"
+  }
 }

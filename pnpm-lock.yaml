@@ -95,6 +95,18 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5
 
+  tools/eval:
+    dependencies:
+      '@diffy/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@diffy/local-run':
+        specifier: workspace:*
+        version: link:../local-run
+      yaml:
+        specifier: ^2.8.0
+        version: 2.9.1
+
   tools/local-run:
     dependencies:
       '@diffy/core':
