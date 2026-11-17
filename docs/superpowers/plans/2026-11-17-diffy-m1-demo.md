@@ -511,3 +511,8 @@ PRs (directory ids) and planted issues:
 - Spec coverage (rev. 3, M1a): skills (9, 11, 14); triggers + permissions (13, 17); orchestrator + parallel analysis + workers + synthesis (10, 11); verify (12); OpenAI-first with agents (6), Anthropic optional (7); config trust rule (2, 12); usage + budget stop (1, 8, 12); feedback + stats (8, 14, 15, 17); demo + eval incl. a fan-out PR (18, 19); local runner (16); injection containment (4, 10, 11).
 - Deferred: sandbox execution (M1b plan), Bedrock/AWS (M2), budget-percentage routing (M2), learnings (M3), Jira, GitLab/Bitbucket.
 - Delta re-review is included (cheap via `lastReviewedSha`); dropping it affects only Task 12's `fromSha` choice.
+
+## Amendments during execution (user, 2026-11-17)
+- **No unit tests.** All tests and vitest were removed at the user's request. Each task's "write failing test / run test" steps are void; verification is `pnpm typecheck` per task plus real runs (`local-run` on the demo repo, `eval`), which spend R&D money and need the user's OK.
+- **Task 15 becomes a dashboard** (`apps/dashboard`, local web app): Projects (reviews, monthly cost vs budget, useful-rate), Runs per project (status, trigger, plan solo/fan-out with units + models + skills loaded, cost, duration), run detail (findings with 👍/👎, acted-on, replies; skill catalog notes; files not reviewed/ignored), Skills (catalog per project: source pack, merged/dropped notes), Usage (by project, role, model, month). It replaces the `pnpm stats` CLI; `syncFeedback` stays. The store gains listing queries and a per-review `meta` (plan, skillsUsed, skillNotes, notReviewed, ignored, configErrors, durationMs).
+- **Skills:** default packs are superpowers + ecc (skills and agents); no hand-written bundled skills.
