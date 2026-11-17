@@ -71,6 +71,15 @@ importers:
         specifier: ^5.0.5
         version: 5.0.5
 
+  tools/local-run:
+    dependencies:
+      '@diffy/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@diffy/store-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/store-sqlite
+
 packages:
 
   '@anthropic-ai/sdk@1.8.0':
