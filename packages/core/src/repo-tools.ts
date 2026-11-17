@@ -42,6 +42,8 @@ export function createRepoTools(ws: Workspace, limits: { maxBytes: number } = { 
       throw new ToolError(`no such file or directory: ${p}`);
     }
     if (real !== root && !real.startsWith(root + sep)) throw new ToolError("path outside repository");
+    // Git internals (config, hooks, objects) are off limits: the remote URL may carry credentials.
+    if (relative(root, real).split(sep).includes(".git")) throw new ToolError("path outside repository");
     return real;
   };
 
@@ -107,6 +109,7 @@ export function createRepoTools(ws: Workspace, limits: { maxBytes: number } = { 
       } catch {
         return [];
       }
+      if (!statSync(abs).isFile()) return [];
       const text = readFileSync(abs, "utf8");
       const found = new Set<string>();
       for (const m of text.matchAll(IMPORT_RE)) {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ToolError, Workspace, createRepoTools, parseUnifiedDiff } from "../src/index.ts";
+import { ToolError, Workspace, createRepoTools, parseUnifiedDiff, redactUrl } from "../src/index.ts";
 import { AUTHOR, commitAll, makeRepo, writeFiles } from "./helpers/git-repo.ts";
 
 function setup() {
@@ -78,5 +78,31 @@ describe("Workspace", () => {
     const clone = await Workspace.clone({ url: "file://" + root, dir, headSha: sha });
     expect(await clone.readTextAtRef("HEAD", "src/a.ts")).toContain("line one");
     await clone.dispose();
+  });
+});
+
+describe("checkpoint fixes: git internals and secrets", () => {
+  it("refuses to read .git internals, directly or through a symlink", async () => {
+    const { root, sha: _s } = makeRepo({ "a.ts": "x\n" }, { symlinks: { "cfg": ".git/config" } });
+    const tools = createRepoTools(Workspace.open(root));
+    await expect(tools.readFile(".git/config")).rejects.toThrow("path outside repository");
+    await expect(tools.readFile("cfg")).rejects.toThrow("path outside repository");
+    await expect(tools.listDir(".git")).rejects.toThrow("path outside repository");
+  });
+  it("does not crash importsOf on a directory", () => {
+    const { root } = makeRepo({ "sub/a.ts": "x\n" });
+    expect(createRepoTools(Workspace.open(root)).importsOf("sub")).toEqual([]);
+  });
+  it("redacts credentials from urls", () => {
+    expect(redactUrl("https://x-access-token:ghs_secret@github.com/o/r.git")).toBe("https://github.com/o/r.git");
+    expect(redactUrl("file:///tmp/r")).toBe("file:///tmp/r");
+  });
+  it("leaves no credentials in the clone's remote url", async () => {
+    const { root, sha } = makeRepo({ "a.ts": "x\n" });
+    const ws = await Workspace.clone({ url: "file://" + root, dir: root + "-c2", headSha: sha });
+    const { execFileSync } = await import("node:child_process");
+    const url = execFileSync("git", ["-C", ws.root, "config", "remote.origin.url"], { encoding: "utf8" }).trim();
+    expect(url).toBe(redactUrl("file://" + root));
+    await ws.dispose();
   });
 });

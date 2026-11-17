@@ -83,3 +83,32 @@ describe("createProviders", () => {
     expect(Object.keys(createProviders({ OPENAI_API_KEY: "x", ANTHROPIC_API_KEY: "y" }, {})).sort()).toEqual(["anthropic", "openai"]);
   });
 });
+
+describe("checkpoint fixes: anthropic", () => {
+  const sub = { name: "submit_findings", description: "s", schema: z.object({ ok: z.boolean() }) };
+  it("keeps usage on a failed structured call", async () => {
+    const { client } = stub([{ stop_reason: "refusal", parsed_output: null, content: [], usage }]);
+    const err = await createAnthropicProvider({ client, prices: {} }).structured({ role: "verify", model, system: [], user: "u", schema: z.object({ ok: z.boolean() }) }).catch((e) => e);
+    expect(err.usage).toMatchObject({ outputTokens: 7 });
+  });
+  it("nudges once when the model answers in prose, then errors", async () => {
+    const text = { stop_reason: "end_turn", content: [{ type: "text", text: "done" }], usage };
+    const { client, calls } = stub([text, text, text]);
+    const r = await createAnthropicProvider({ client, prices: {} }).runAgent({ role: "w", model, system: [], user: "u", tools: [], submit: sub, maxTurns: 10 });
+    expect(r.stopReason).toBe("error");
+    expect(calls).toHaveLength(2);
+  });
+  it("maps a context-window stop to max_tokens", async () => {
+    const { client } = stub([{ stop_reason: "model_context_window_exceeded", content: [], usage }]);
+    const r = await createAnthropicProvider({ client, prices: {} }).runAgent({ role: "w", model, system: [], user: "u", tools: [], submit: sub, maxTurns: 3 });
+    expect(r.stopReason).toBe("max_tokens");
+  });
+  it("runs tool calls before judging a submit in the same turn", async () => {
+    let loaded = false;
+    const slow: AgentTool = { name: "load_skill", description: "l", input: z.object({}), run: async () => { await new Promise((r) => setTimeout(r, 20)); loaded = true; return "skill"; } };
+    const { client, calls } = stub([{ stop_reason: "tool_use", content: [{ type: "tool_use", id: "a", name: "load_skill", input: {} }, { type: "tool_use", id: "b", name: "submit_findings", input: { ok: true } }], usage }]);
+    const r = await createAnthropicProvider({ client, prices: {} }).runAgent({ role: "w", model, system: [], user: "u", tools: [slow], submit: sub, beforeSubmit: () => (loaded ? null : "load first"), maxTurns: 3 });
+    expect(r.stopReason).toBe("submitted");
+    expect(calls).toHaveLength(1);
+  });
+});

@@ -100,6 +100,22 @@ const RepoConfigSchema = z
   .partial()
   .strict();
 
+const EFFORT_ORDER: Effort[] = ["low", "medium", "high"];
+
+/** The repo may only lower effort. With no org effort (provider default) the repo may not set one. */
+function capEffort(wanted: Effort | undefined, org: Effort | undefined): Effort | undefined {
+  if (wanted === undefined) return org;
+  if (org === undefined) return undefined;
+  return EFFORT_ORDER.indexOf(wanted) <= EFFORT_ORDER.indexOf(org) ? wanted : org;
+}
+
+/** A downgrade must be priced and no more expensive on input, cached input and output. */
+function isCheaper(prices: PriceTable, wanted: string, current: string): boolean {
+  const w = prices[wanted];
+  const c = prices[current];
+  return !!w && !!c && w.input <= c.input && w.cachedInput <= c.cachedInput && w.output <= c.output;
+}
+
 function union(a: string[], b: string[] | undefined): string[] {
   return b ? [...new Set([...a, ...b])] : a;
 }
@@ -135,17 +151,16 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     const wanted = repo.models?.[role];
     if (!wanted) continue;
     const current = org.models[role];
-    if (wanted.model === current.model && wanted.provider === current.provider) {
-      models[role] = { ...current, ...wanted };
+    const sameModel = wanted.model === current.model && wanted.provider === current.provider;
+    if (!sameModel && !isCheaper(org.prices, wanted.model, current.model)) {
+      errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
       continue;
     }
-    const wantedPrice = org.prices[wanted.model];
-    const currentPrice = org.prices[current.model];
-    if (wantedPrice && currentPrice && wantedPrice.input <= currentPrice.input) {
-      models[role] = wanted;
-    } else {
-      errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
+    const effort = capEffort(wanted.effort, current.effort);
+    if (wanted.effort !== undefined && effort !== wanted.effort) {
+      errors.push(`models.${role}: effort ${wanted.effort} is above the org's ${current.effort ?? "default"}; using ${effort ?? "default"}`);
     }
+    models[role] = { provider: wanted.provider, model: wanted.model, ...(effort ? { effort } : {}) };
   }
 
   const config: DiffyConfig = {

@@ -62,3 +62,34 @@ describe("resolveConfig", () => {
     expect(r.errors).toHaveLength(1);
   });
 });
+
+describe("checkpoint fixes: config can only restrict", () => {
+  const priced = {
+    ...org,
+    prices: { "large-m": { input: 2, cachedInput: 0.5, output: 8 }, cheapIn: { input: 1.5, cachedInput: 0.4, output: 30 }, cheap: { input: 0.2, cachedInput: 0.05, output: 0.8 } },
+  };
+  it("does not let a repo raise effort on the same model", () => {
+    const r = resolveConfig(org, "models: { workerMedium: { provider: openai, model: large-m, effort: high } }");
+    expect(r.config.models.workerMedium.effort).toBe("medium");
+    expect(r.errors).toHaveLength(1);
+  });
+  it("accepts a lower effort", () => {
+    const r = resolveConfig(org, "models: { orchestrator: { provider: openai, model: large-m, effort: low } }");
+    expect(r.config.models.orchestrator.effort).toBe("low");
+    expect(r.errors).toEqual([]);
+  });
+  it("does not let a repo add effort where the org set none", () => {
+    const r = resolveConfig(org, "models: { analysis: { provider: openai, model: small-m, effort: high } }");
+    expect(r.config.models.analysis.effort).toBeUndefined();
+    expect(r.errors).toHaveLength(1);
+  });
+  it("rejects a model that is cheaper on input but pricier on output", () => {
+    const r = resolveConfig(priced, "models: { orchestrator: { provider: openai, model: cheapIn } }");
+    expect(r.config.models.orchestrator.model).toBe("large-m");
+    expect(r.errors).toHaveLength(1);
+  });
+  it("caps effort on a downgraded model too", () => {
+    const r = resolveConfig(priced, "models: { verify: { provider: openai, model: cheap, effort: high } }");
+    expect(r.config.models.verify).toEqual({ provider: "openai", model: "cheap", effort: "medium" });
+  });
+});

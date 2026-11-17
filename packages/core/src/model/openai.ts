@@ -71,17 +71,17 @@ export function createOpenAIProvider(opts: { client?: OpenAI; prices: PriceTable
         ...(req.maxTokens ? { max_output_tokens: req.maxTokens } : {}),
       } as any)) as unknown as AnyResponse;
       const usage = toUsage(req.role, req.model.model, r);
-      if (r.status !== "completed") throw new ModelError(`${req.role}: response ${r.status} (${r.incomplete_details?.reason ?? "unknown"})`);
+      if (r.status !== "completed") throw new ModelError(`${req.role}: response ${r.status} (${r.incomplete_details?.reason ?? "unknown"})`, { usage });
       const refusal = refusalOf(r.output);
-      if (refusal) throw new ModelError(`${req.role}: refused: ${refusal}`);
+      if (refusal) throw new ModelError(`${req.role}: refused: ${refusal}`, { usage });
       let json: unknown;
       try {
         json = JSON.parse(r.output_text ?? "");
       } catch {
-        throw new ModelError(`${req.role}: output is not JSON`);
+        throw new ModelError(`${req.role}: output is not JSON`, { usage });
       }
       const parsed = req.schema.safeParse(json);
-      if (!parsed.success) throw new ModelError(`${req.role}: output does not match schema: ${parsed.error.issues[0]?.message}`);
+      if (!parsed.success) throw new ModelError(`${req.role}: output does not match schema: ${parsed.error.issues[0]?.message}`, { usage });
       return { output: parsed.data, usage };
     },
 
@@ -123,26 +123,42 @@ export function createOpenAIProvider(opts: { client?: OpenAI; prices: PriceTable
             continue;
           }
 
-          let submitted: T | null = null;
-          const outputs = await Promise.all(
-            calls.map(async (c) => {
-              let args: unknown;
-              try {
-                args = JSON.parse(c.arguments || "{}");
-              } catch {
-                return { call_id: c.call_id, output: "ERROR: arguments are not valid JSON" };
-              }
-              if (c.name === req.submit.name) {
-                const objection = req.beforeSubmit?.() ?? null;
-                if (objection) return { call_id: c.call_id, output: `ERROR: ${objection}` };
-                const parsed = req.submit.schema.safeParse(args);
-                if (!parsed.success) return { call_id: c.call_id, output: `ERROR: ${z.prettifyError(parsed.error)}` };
-                submitted = parsed.data;
-                return { call_id: c.call_id, output: "submitted" };
-              }
-              return { call_id: c.call_id, output: await runToolSafely(req.tools, c.name, args) };
+          // Run ordinary tool calls first, so a submit in the same turn sees their effects (e.g. a loaded skill).
+          const parseArgs = (c: any): { ok: true; args: unknown } | { ok: false } => {
+            try {
+              return { ok: true, args: JSON.parse(c.arguments || "{}") };
+            } catch {
+              return { ok: false };
+            }
+          };
+          const toolCalls = calls.filter((c) => c.name !== req.submit.name);
+          const submitCalls = calls.filter((c) => c.name === req.submit.name);
+          const outputs: { call_id: string; output: string }[] = await Promise.all(
+            toolCalls.map(async (c) => {
+              const a = parseArgs(c);
+              return { call_id: c.call_id, output: a.ok ? await runToolSafely(req.tools, c.name, a.args) : "ERROR: arguments are not valid JSON" };
             }),
           );
+          let submitted: T | null = null;
+          for (const c of submitCalls) {
+            const a = parseArgs(c);
+            if (!a.ok) {
+              outputs.push({ call_id: c.call_id, output: "ERROR: arguments are not valid JSON" });
+              continue;
+            }
+            const objection = req.beforeSubmit?.() ?? null;
+            if (objection) {
+              outputs.push({ call_id: c.call_id, output: `ERROR: ${objection}` });
+              continue;
+            }
+            const parsed = req.submit.schema.safeParse(a.args);
+            if (!parsed.success) {
+              outputs.push({ call_id: c.call_id, output: `ERROR: ${z.prettifyError(parsed.error)}` });
+              continue;
+            }
+            submitted = parsed.data;
+            break;
+          }
           if (submitted !== null) return { output: submitted, stopReason: "submitted", usage };
           for (const o of outputs) input.push({ type: "function_call_output", call_id: o.call_id, output: o.output });
         }

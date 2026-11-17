@@ -43,7 +43,14 @@ export interface ModelProvider {
   runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
 }
 
-export class ModelError extends Error {}
+export class ModelError extends Error {
+  /** Tokens billed for the failed call, so callers can still record spend. */
+  readonly usage?: Usage;
+  constructor(message: string, opts: { usage?: Usage } = {}) {
+    super(message);
+    this.usage = opts.usage;
+  }
+}
 
 export type Providers = Partial<Record<"openai" | "anthropic", ModelProvider>>;
 

@@ -130,3 +130,20 @@ describe("checkOpenAIModels", () => {
     expect(await checkOpenAIModels(client, ["big", "huge", "small"])).toEqual(["huge"]);
   });
 });
+
+describe("checkpoint fixes: openai", () => {
+  it("keeps usage on a failed structured call", async () => {
+    const { client } = stubClient([completed([msg('{"ok":"nope"}')])]);
+    const err = await createOpenAIProvider({ client, prices }).structured({ role: "verify", model, system: [], user: "u", schema: z.object({ ok: z.boolean() }) }).catch((e) => e);
+    expect(err).toBeInstanceOf(ModelError);
+    expect(err.usage).toMatchObject({ inputTokens: 100, role: "verify" });
+  });
+  it("runs tool calls before judging a submit in the same turn", async () => {
+    let loaded = false;
+    const slowLoad: AgentTool = { name: "load_skill", description: "l", input: z.object({}), run: async () => { await new Promise((r) => setTimeout(r, 20)); loaded = true; return "skill"; } };
+    const { client, calls } = stubClient([completed([call("load_skill", {}, "l1"), call("submit_findings", { ok: true }, "s1")])]);
+    const r = await createOpenAIProvider({ client, prices }).runAgent({ role: "w", model, system: [], user: "u", tools: [slowLoad], submit, beforeSubmit: () => (loaded ? null : "load first"), maxTurns: 3 });
+    expect(r.stopReason).toBe("submitted");
+    expect(calls).toHaveLength(1);
+  });
+});

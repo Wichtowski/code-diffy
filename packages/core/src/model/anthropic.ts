@@ -57,10 +57,10 @@ export function createAnthropicProvider(opts: { client?: Anthropic; prices: Pric
         output_config: { format: betaZodOutputFormat(req.schema as z.ZodType), ...(req.model.effort ? { effort: req.model.effort } : {}) },
       } as any);
       const usage = toUsage(req.role, req.model.model, r.usage);
-      if (r.stop_reason === "refusal") throw new ModelError(`${req.role}: refused`);
-      if (r.parsed_output === null || r.parsed_output === undefined) throw new ModelError(`${req.role}: no parsable output (${r.stop_reason})`);
+      if (r.stop_reason === "refusal") throw new ModelError(`${req.role}: refused`, { usage });
+      if (r.parsed_output === null || r.parsed_output === undefined) throw new ModelError(`${req.role}: no parsable output (${r.stop_reason})`, { usage });
       const parsed = req.schema.safeParse(r.parsed_output);
-      if (!parsed.success) throw new ModelError(`${req.role}: output does not match schema`);
+      if (!parsed.success) throw new ModelError(`${req.role}: output does not match schema`, { usage });
       return { output: parsed.data, usage };
     },
 
@@ -71,6 +71,7 @@ export function createAnthropicProvider(opts: { client?: Anthropic; prices: Pric
       ];
       const messages: any[] = [{ role: "user", content: req.user }];
       const usage: Usage[] = [];
+      let nudged = false;
       try {
         for (let turn = 0; turn < req.maxTurns; turn++) {
           const r: any = await client.beta.messages.create({
@@ -84,28 +85,40 @@ export function createAnthropicProvider(opts: { client?: Anthropic; prices: Pric
           } as any);
           usage.push(toUsage(req.role, req.model.model, r.usage));
           if (r.stop_reason === "refusal") return { output: null, stopReason: "refusal", usage };
-          if (r.stop_reason === "max_tokens") return { output: null, stopReason: "max_tokens", usage };
+          if (r.stop_reason === "max_tokens" || r.stop_reason === "model_context_window_exceeded") return { output: null, stopReason: "max_tokens", usage };
           messages.push({ role: "assistant", content: r.content });
           const uses = (r.content ?? []).filter((b: any) => b.type === "tool_use");
           if (uses.length === 0) {
+            if (r.stop_reason === "pause_turn") continue;
+            if (nudged) return { output: null, stopReason: "error", error: "model stopped without submitting", usage };
+            nudged = true;
             messages.push({ role: "user", content: `Call ${req.submit.name} now.` });
             continue;
           }
-          let submitted: T | null = null;
-          const results = await Promise.all(
-            uses.map(async (u: any) => {
-              if (u.name === req.submit.name) {
-                const objection = req.beforeSubmit?.() ?? null;
-                if (objection) return { type: "tool_result", tool_use_id: u.id, content: `ERROR: ${objection}`, is_error: true };
-                const parsed = req.submit.schema.safeParse(u.input);
-                if (!parsed.success) return { type: "tool_result", tool_use_id: u.id, content: `ERROR: ${z.prettifyError(parsed.error)}`, is_error: true };
-                submitted = parsed.data;
-                return { type: "tool_result", tool_use_id: u.id, content: "submitted" };
-              }
-              const out = await runToolSafely(req.tools, u.name, u.input);
-              return { type: "tool_result", tool_use_id: u.id, content: out, ...(out.startsWith("ERROR:") ? { is_error: true } : {}) };
-            }),
+          // Ordinary tool calls first, so a submit in the same turn sees their effects.
+          const results: any[] = await Promise.all(
+            uses
+              .filter((u: any) => u.name !== req.submit.name)
+              .map(async (u: any) => {
+                const out = await runToolSafely(req.tools, u.name, u.input);
+                return { type: "tool_result", tool_use_id: u.id, content: out, ...(out.startsWith("ERROR:") ? { is_error: true } : {}) };
+              }),
           );
+          let submitted: T | null = null;
+          for (const u of uses.filter((x: any) => x.name === req.submit.name)) {
+            const objection = req.beforeSubmit?.() ?? null;
+            if (objection) {
+              results.push({ type: "tool_result", tool_use_id: u.id, content: `ERROR: ${objection}`, is_error: true });
+              continue;
+            }
+            const parsed = req.submit.schema.safeParse(u.input);
+            if (!parsed.success) {
+              results.push({ type: "tool_result", tool_use_id: u.id, content: `ERROR: ${z.prettifyError(parsed.error)}`, is_error: true });
+              continue;
+            }
+            submitted = parsed.data;
+            break;
+          }
           if (submitted !== null) return { output: submitted, stopReason: "submitted", usage };
           messages.push({ role: "user", content: results });
         }
