@@ -155,8 +155,16 @@ export async function runPipeline(
     ws = await Workspace.clone({ url: await deps.vcs.cloneUrl(job.projectId), dir, headSha: pr.headSha });
     const mergeBase = await ws.mergeBase(`origin/${pr.baseRef}`, pr.headSha);
     const last = job.mode === "delta" ? await deps.store.lastReviewedSha(job.projectId, job.prNumber) : null;
+    if (last === pr.headSha) {
+      // Already reviewed at this commit: nothing new to spend money on, nothing to post.
+      const outcome = emptyOutcome("skipped", "Already reviewed at this commit; use /diffy review full to review it again");
+      await deps.store.finishReview(started.reviewId, { status: "skipped", findings: [], note: outcome.note, meta: { mode: job.mode } });
+      await deps.vcs.comment(job.projectId, job.prNumber, `Diffy: ${outcome.note}.`).catch(() => undefined);
+      usageRecorded = true;
+      return outcome;
+    }
     // After a force-push/rebase the last reviewed commit is gone or unrelated: fall back to a full review.
-    const fromSha = last && last !== pr.headSha && (await ws.isAncestor(last, pr.headSha)) ? last : mergeBase;
+    const fromSha = last && (await ws.isAncestor(last, pr.headSha)) ? last : mergeBase;
     const { outcome, diffFiles } = await reviewWorkspace({
       ws,
       projectId: job.projectId,
@@ -182,6 +190,8 @@ export async function runPipeline(
   } catch (e) {
     if (!usageRecorded) await deps.store.recordUsage(started.reviewId, usageSink).catch(() => undefined);
     await deps.store.finishReview(started.reviewId, { status: "failed", findings: [], note: (e as Error).message });
+    // Never leave the PR with only a 👀: say the review failed (message is credential-redacted by the workspace layer).
+    await deps.vcs.comment(job.projectId, job.prNumber, `Diffy could not complete this review: ${(e as Error).message.slice(0, 300)}`).catch(() => undefined);
     throw e;
   } finally {
     if (ws) await ws.dispose();

@@ -3,13 +3,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { sumUsage, type ReviewOutcome } from "@diffy/core";
+import { diffyPaths, loadOrgConfig, sumUsage, type ReviewOutcome } from "@diffy/core";
 import { runLocal } from "@diffy/local-run";
 import { scorePr, type ExpectedPr } from "./score.ts";
 
 // Spends real model tokens on every PR × run. Runs are recorded in the store (dashboard: project local/azulejo-api).
 const ROOT = resolve(import.meta.dirname, "../../..");
-const { values } = parseArgs({ options: { only: { type: "string" }, runs: { type: "string", default: "1" } } });
+const { values } = parseArgs({ args: process.argv.slice(2).filter((a) => a !== "--"), options: { only: { type: "string" }, runs: { type: "string", default: "1" } } });
 const runs = Math.max(1, Number(values.runs));
 const expected = (parseYaml(readFileSync(join(ROOT, "demo/expected.yaml"), "utf8")) as ExpectedPr[]).filter((e) => !values.only || e.id === values.only);
 if (!expected.length) throw new Error(`no demo PR matches --only ${values.only}`);
@@ -20,7 +20,8 @@ const previous = readdirSync(outDir).filter((f) => f.endsWith(".json")).sort().a
 if (previous) console.log(`previous run ${previous}: $${(JSON.parse(readFileSync(join(outDir, previous), "utf8")) as { totalCostUsd: number }).totalCostUsd.toFixed(2)}`);
 
 const repo = join(ROOT, ".diffy/eval-repo/azulejo-api");
-execFileSync(join(ROOT, "demo/scripts/build-pr-repo.sh"), [repo, ...expected.map((e) => e.id)], { stdio: "ignore" });
+execFileSync(join(ROOT, "demo/scripts/build-pr-repo.sh"), [repo, ...expected.map((e) => e.id)], { stdio: ["ignore", "ignore", "inherit"] });
+loadOrgConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
 if (!existsSync(repo)) throw new Error("demo repo build failed");
 
 const rows: { id: string; run: number; score: ReturnType<typeof scorePr>; costUsd: number; status: string; mode?: string; error?: string }[] = [];
@@ -28,7 +29,7 @@ for (const e of expected) {
   for (let run = 1; run <= runs; run++) {
     process.stdout.write(`${e.id} run ${run}/${runs} … `);
     try {
-      const outcome: ReviewOutcome = await runLocal({ repo, base: "main", head: `demo/${e.id}`, workdir: join(ROOT, ".diffy/work") });
+      const outcome: ReviewOutcome = await runLocal({ repo, base: "main", head: `demo/${e.id}`, workdir: diffyPaths(process.env).workdir });
       const score = scorePr(e, outcome);
       const costUsd = sumUsage(outcome.usage).totalCostUsd;
       rows.push({ id: e.id, run, score, costUsd, status: outcome.status, mode: outcome.plan?.mode });

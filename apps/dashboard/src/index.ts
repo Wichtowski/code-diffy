@@ -165,10 +165,9 @@ async function skillsPage(store: Store, config: DiffyConfig, workdir: string): P
 export function createDashboardHandler(deps: { store: Store; config: DiffyConfig; workdir: string }) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
     if (req.method !== "GET") return false;
-    const url = new URL(req.url ?? "/", "http://local");
-    const path = decodeURIComponent(url.pathname);
     let html: string | null = null;
     try {
+      const path = decodeURIComponent(new URL(req.url ?? "/", "http://local").pathname);
       if (path === "/") html = await projectsPage(deps.store, deps.config);
       else if (path === "/usage") html = await usagePage(deps.store);
       else if (path === "/skills") html = await skillsPage(deps.store, deps.config, deps.workdir);

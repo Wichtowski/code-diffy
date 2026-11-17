@@ -80,6 +80,11 @@ export function createGithubAdapter(app: App, installationId: number): VcsAdapte
       return links;
     },
 
+    async comment(projectId, prNumber, body) {
+      const { owner, repo } = split(projectId);
+      await (await octokit()).rest.issues.createComment({ owner, repo, issue_number: prNumber, body });
+    },
+
     async reviewCommentState(projectId, commentId) {
       const { owner, repo } = split(projectId);
       const o = await octokit();

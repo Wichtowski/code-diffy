@@ -20,5 +20,7 @@ export interface VcsAdapter {
   react(projectId: string, commentId: number, kind: "issue" | "review", reaction: "eyes"): Promise<void>;
   /** Post the review (advisory only); returns the comment id created for each inline finding. */
   postReview(projectId: string, prNumber: number, headSha: string, outcome: ReviewOutcome, diffFiles: DiffFile[]): Promise<{ findingId: string; commentId: number }[]>;
+  /** Plain PR comment (used to report a failed review). */
+  comment(projectId: string, prNumber: number, body: string): Promise<void>;
   reviewCommentState(projectId: string, commentId: number): Promise<{ up: number; down: number; outdated: boolean } | null>;
 }

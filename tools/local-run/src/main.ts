@@ -1,9 +1,11 @@
 #!/usr/bin/env -S npx tsx
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { sumUsage } from "@diffy/core";
+import { loadOrgConfig, sumUsage } from "@diffy/core";
 import { runLocal } from "./run.ts";
 
 const { values } = parseArgs({
+  args: process.argv.slice(2).filter((a) => a !== "--"),
   options: { repo: { type: "string" }, base: { type: "string", default: "main" }, head: { type: "string", default: "HEAD" }, json: { type: "boolean", default: false } },
 });
 if (!values.repo) {
@@ -11,7 +13,10 @@ if (!values.repo) {
   process.exit(2);
 }
 
-const outcome = await runLocal({ repo: values.repo, base: values.base!, head: values.head! });
+loadOrgConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
+// pnpm runs this from tools/local-run; resolve --repo against where the user typed the command.
+const repo = resolve(process.env.INIT_CWD ?? process.cwd(), values.repo);
+const outcome = await runLocal({ repo, base: values.base!, head: values.head! });
 if (values.json) {
   console.log(JSON.stringify(outcome, null, 2));
 } else {

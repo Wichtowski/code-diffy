@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
 import type { SkillPack } from "./skills.ts";
@@ -186,4 +189,31 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     lockedSkills: org.lockedSkills,
   };
   return { config, errors };
+}
+
+/** Repository root of the Diffy monorepo; relative paths in env are resolved against it, never the package cwd. */
+export const DIFFY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+
+const fromRoot = (p: string) => (isAbsolute(p) ? p : resolve(DIFFY_ROOT, p));
+
+export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string; orgConfigPath: string } {
+  return {
+    dbPath: fromRoot(env.DIFFY_DB_PATH || ".diffy/diffy.db"),
+    workdir: fromRoot(env.DIFFY_WORKDIR || ".diffy/work"),
+    orgConfigPath: fromRoot(env.DIFFY_ORG_CONFIG || "diffy.org.yml"),
+  };
+}
+
+/** Org config = defaults + optional diffy.org.yml (trusted, org-owned: prices, packs, budgets, models, locked skills). */
+export function loadOrgConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
+  const base = defaultConfig(env);
+  const path = diffyPaths(env).orgConfigPath;
+  let config = base;
+  if (existsSync(path)) {
+    const o = (parseYaml(readFileSync(path, "utf8")) ?? {}) as Partial<DiffyConfig>;
+    config = { ...base, ...o, models: { ...base.models, ...(o.models ?? {}) }, triggers: { ...base.triggers, ...(o.triggers ?? {}) } };
+  }
+  const unpriced = [...new Set(MODEL_ROLES.map((r) => config.models[r].model))].filter((m) => !config.prices[m]);
+  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (set prices in diffy.org.yml)`] : [];
+  return { config, warnings };
 }

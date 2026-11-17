@@ -36,7 +36,7 @@ lockedSkills: []            # org skills repos may not extend
 
 ```bash
 pnpm install
-pnpm server        # webhooks + queue + dashboard on http://localhost:3000/
+pnpm server        # webhooks + queue + dashboard on http://localhost:3000/ (binds 127.0.0.1)
 ```
 
 It checks your models, prints `models ok`, and connects to smee. The first review clones the skill packs (superpowers, ecc) into `.diffy/work/skill-packs`.
@@ -51,6 +51,6 @@ It checks your models, prints `models ok`, and connects to smee. The first revie
 Without GitHub, review any local branch (recorded under `local/<repo>` in the dashboard):
 
 ```bash
-pnpm local-run --repo ../some-repo --base main --head my-branch
+pnpm local-run --repo ../some-repo --base main --head my-branch   # path relative to where you run it
 pnpm dashboard      # standalone dashboard on :3001 if the server isn't running
 ```

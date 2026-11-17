@@ -1,9 +1,8 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { App } from "octokit";
 import SmeeClient from "smee-client";
-import { parse as parseYaml } from "yaml";
-import { checkOpenAIModelsForKey, createProviders, defaultConfig, MODEL_ROLES, runPipeline, syncFeedback, type DiffyConfig } from "@diffy/core";
+import { checkOpenAIModelsForKey, createProviders, diffyPaths, loadOrgConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
 import { createDashboardHandler } from "@diffy/dashboard";
 import { createSqliteStore } from "@diffy/store-sqlite";
 import { createGithubAdapter } from "@diffy/vcs-github";
@@ -13,16 +12,9 @@ import { JobQueue } from "./queue.ts";
 const env = process.env;
 const need = (k: string) => env[k] || (console.error(`[diffy] missing env ${k} (see .env.example and docs/runbook-local.md)`), process.exit(1));
 
-/** Org config = defaults + optional diffy.org.yml (trusted, org-owned: prices, packs, budgets, models). */
-function loadOrgConfig(): DiffyConfig {
-  const base = defaultConfig(env);
-  const path = env.DIFFY_ORG_CONFIG ?? "../../diffy.org.yml";
-  if (!existsSync(path)) return base;
-  const o = (parseYaml(readFileSync(path, "utf8")) ?? {}) as Partial<DiffyConfig>;
-  return { ...base, ...o, models: { ...base.models, ...(o.models ?? {}) }, triggers: { ...base.triggers, ...(o.triggers ?? {}) } };
-}
-
-const orgConfig = loadOrgConfig();
+const { config: orgConfig, warnings } = loadOrgConfig(env);
+warnings.forEach((w) => console.warn(`[diffy] ${w}`));
+const paths = diffyPaths(env);
 const providers = createProviders(env, orgConfig.prices);
 for (const role of MODEL_ROLES) {
   if (!providers[orgConfig.models[role].provider]) {
@@ -38,12 +30,10 @@ if (providers.openai) {
   }
   console.log("[diffy] models ok");
 }
-const unpriced = [...new Set(MODEL_ROLES.map((r) => orgConfig.models[r].model))].filter((m) => !orgConfig.prices[m]);
-if (unpriced.length) console.warn(`[diffy] no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (set prices in diffy.org.yml)`);
 
 const app = new App({ appId: need("GITHUB_APP_ID"), privateKey: readFileSync(need("GITHUB_PRIVATE_KEY_PATH"), "utf8"), webhooks: { secret: need("GITHUB_WEBHOOK_SECRET") } });
-const store = createSqliteStore(env.DIFFY_DB_PATH ?? "../../.diffy/diffy.db");
-const workdir = env.DIFFY_WORKDIR ?? "../../.diffy/work";
+const store = createSqliteStore(paths.dbPath);
+const workdir = paths.workdir;
 const vcsFor = (installationId: number) => createGithubAdapter(app, installationId);
 const seenDeliveries = new Set<string>();
 
@@ -61,7 +51,12 @@ app.webhooks.onError((e) => console.error(`[diffy] webhook error: ${e.message}`)
 const dashboard = createDashboardHandler({ store, config: orgConfig, workdir });
 const port = Number(env.PORT ?? 3000);
 
-createServer(async (req, res) => {
+createServer((req, res) => void handleHttp(req, res).catch((e) => {
+  console.error(`[diffy] http error: ${(e as Error).message}`);
+  if (!res.headersSent) res.writeHead(500).end();
+})).listen(port, env.HOST ?? "127.0.0.1", () => console.log(`[diffy] listening on 127.0.0.1:${port} — dashboard at http://localhost:${port}/`));
+
+async function handleHttp(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) {
   if (req.method === "POST" && req.url === "/webhooks") {
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -80,15 +75,17 @@ createServer(async (req, res) => {
   }
   if (req.method === "GET" && req.url === "/healthz") return void res.writeHead(200).end(JSON.stringify(queue.size));
   if (!(await dashboard(req, res))) res.writeHead(404).end();
-}).listen(port, () => console.log(`[diffy] listening on :${port} — dashboard at http://localhost:${port}/`));
+}
 
 if (env.SMEE_URL) {
   await new SmeeClient({ source: env.SMEE_URL, target: `http://localhost:${port}/webhooks`, logger: console }).start();
 }
 
 const FEEDBACK_EVERY_MS = 15 * 60 * 1000;
-setInterval(async () => {
-  for (const p of await store.listProjects()) {
-    if (p.installationId) await syncFeedback(p.id, { store, vcs: vcsFor(p.installationId) }).catch((e) => console.warn(`[diffy] feedback sync ${p.id}: ${(e as Error).message}`));
-  }
+setInterval(() => {
+  void (async () => {
+    for (const p of await store.listProjects()) {
+      if (p.installationId) await syncFeedback(p.id, { store, vcs: vcsFor(p.installationId) }).catch((e) => console.warn(`[diffy] feedback sync ${p.id}: ${(e as Error).message}`));
+    }
+  })().catch((e) => console.warn(`[diffy] feedback sync failed: ${(e as Error).message}`));
 }, FEEDBACK_EVERY_MS).unref();

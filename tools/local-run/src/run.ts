@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { createProviders, defaultConfig, git, reviewWorkspace, Workspace, type DiffyConfig, type Providers, type ReviewOutcome, type Store, type Usage } from "@diffy/core";
+import { createProviders, diffyPaths, git, loadOrgConfig, reviewWorkspace, Workspace, type DiffyConfig, type Providers, type ReviewOutcome, type Store, type Usage } from "@diffy/core";
 import { createSqliteStore } from "@diffy/store-sqlite";
 
 /**
@@ -16,8 +16,9 @@ export async function runLocal(o: {
   workdir?: string;
 }): Promise<ReviewOutcome> {
   const ws = Workspace.open(o.repo);
-  const store = o.store ?? createSqliteStore(process.env.DIFFY_DB_PATH ?? "./.diffy/diffy.db");
-  const orgConfig = o.orgConfig ?? defaultConfig(process.env);
+  const paths = diffyPaths(process.env);
+  const store = o.store ?? createSqliteStore(paths.dbPath);
+  const orgConfig = o.orgConfig ?? loadOrgConfig(process.env).config;
   const providers = o.providers ?? createProviders(process.env, orgConfig.prices);
   const projectId = `local/${basename(ws.root)}`;
   const headSha = (await git(ws.root, ["rev-parse", "--verify", `${o.head}^{commit}`])).stdout.trim();
@@ -41,7 +42,7 @@ export async function runLocal(o: {
       orgConfig,
       providers,
       store,
-      workdir: o.workdir ?? process.env.DIFFY_WORKDIR ?? "./.diffy/work",
+      workdir: o.workdir ?? paths.workdir,
     });
     await store.recordUsage(started.reviewId, outcome.usage);
     const { usage: _u, findings, ...meta } = outcome;
