@@ -21,3 +21,4 @@ export * from "./vcs.ts";
 export * from "./steps/verify.ts";
 export * from "./pipeline.ts";
 export * from "./triggers.ts";
+export * from "./feedback.ts";

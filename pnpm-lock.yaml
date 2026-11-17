@@ -18,6 +18,15 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
+  apps/dashboard:
+    dependencies:
+      '@diffy/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@diffy/store-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/store-sqlite
+
   packages/core:
     dependencies:
       '@anthropic-ai/sdk':

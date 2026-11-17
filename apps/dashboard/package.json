@@ -1,0 +1,9 @@
+{
+  "name": "@diffy/dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "dev": "tsx src/main.ts" },
+  "dependencies": { "@diffy/core": "workspace:*", "@diffy/store-sqlite": "workspace:*" }
+}
