@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS reviews (
   status TEXT NOT NULL,
   note TEXT,
   findings_json TEXT NOT NULL DEFAULT '[]',
+  meta_json TEXT,
   started_at TEXT NOT NULL,
   finished_at TEXT
 );

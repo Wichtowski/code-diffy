@@ -17,3 +17,6 @@ export * from "./steps/brief.ts";
 export * from "./steps/analysis.ts";
 export * from "./agent-tools.ts";
 export * from "./steps/orchestrate.ts";
+export * from "./vcs.ts";
+export * from "./steps/verify.ts";
+export * from "./pipeline.ts";

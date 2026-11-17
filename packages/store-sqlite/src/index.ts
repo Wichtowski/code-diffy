@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
-import type { Finding, Store } from "@diffy/core";
+import type { Finding, ReviewDetail, ReviewSummary, Store, Usage, UsageRow } from "@diffy/core";
 
 const SCHEMA = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
 
@@ -14,7 +14,50 @@ export function createSqliteStore(path: string): Store {
 
   const now = () => new Date().toISOString();
 
+  const SUMMARY_SQL = `SELECT r.id, r.project_id, r.pr_number, r.head_sha, r.trigger, r.status, r.note, r.started_at, r.finished_at,
+      r.findings_json, r.meta_json, COALESCE((SELECT SUM(cost_usd) FROM usage u WHERE u.review_id = r.id), 0) AS cost
+    FROM reviews r`;
+  type Row = { id: string; project_id: string; pr_number: number; head_sha: string; trigger: string; status: ReviewSummary["status"]; note: string | null; started_at: string; finished_at: string | null; findings_json: string; meta_json: string | null; cost: number };
+  const toSummary = (r: Row): ReviewSummary => {
+    const meta = r.meta_json ? (JSON.parse(r.meta_json) as { plan?: { mode?: string } }) : null;
+    return {
+      id: r.id,
+      projectId: r.project_id,
+      prNumber: r.pr_number,
+      headSha: r.head_sha,
+      trigger: r.trigger,
+      status: r.status,
+      note: r.note,
+      startedAt: r.started_at,
+      finishedAt: r.finished_at,
+      findingsCount: (JSON.parse(r.findings_json) as unknown[]).length,
+      costUsd: r.cost,
+      mode: meta?.plan?.mode ?? null,
+    };
+  };
+
   return {
+    async listReviews(projectId, limit = 100) {
+      return (db.prepare(`${SUMMARY_SQL} WHERE r.project_id = ? ORDER BY r.started_at DESC LIMIT ?`).all(projectId, limit) as Row[]).map(toSummary);
+    },
+
+    async getReview(reviewId): Promise<ReviewDetail | null> {
+      const r = db.prepare(`${SUMMARY_SQL} WHERE r.id = ?`).get(reviewId) as Row | undefined;
+      if (!r) return null;
+      const usage = (
+        db.prepare("SELECT provider, model, role, input_tokens, cached_input_tokens, output_tokens, cost_usd FROM usage WHERE review_id = ? ORDER BY rowid").all(reviewId) as any[]
+      ).map((u): Usage => ({ provider: u.provider, model: u.model, role: u.role, inputTokens: u.input_tokens, cachedInputTokens: u.cached_input_tokens, outputTokens: u.output_tokens, costUsd: u.cost_usd }));
+      return { ...toSummary(r), findings: JSON.parse(r.findings_json) as Finding[], meta: r.meta_json ? JSON.parse(r.meta_json) : null, usage };
+    },
+
+    async usageBreakdown(projectId) {
+      const sql = `SELECT r.project_id AS projectId, substr(u.at, 1, 7) AS month, u.role, u.model, COUNT(*) AS calls,
+          SUM(u.input_tokens) AS inputTokens, SUM(u.cached_input_tokens) AS cachedInputTokens, SUM(u.output_tokens) AS outputTokens, SUM(u.cost_usd) AS costUsd
+        FROM usage u JOIN reviews r ON r.id = u.review_id ${projectId ? "WHERE r.project_id = ?" : ""}
+        GROUP BY r.project_id, month, u.role, u.model ORDER BY month DESC, costUsd DESC`;
+      return (projectId ? db.prepare(sql).all(projectId) : db.prepare(sql).all()) as UsageRow[];
+    },
+
     async upsertProject(p) {
       db.prepare("INSERT INTO projects (id, installation_id) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET installation_id = excluded.installation_id").run(p.id, p.installationId);
     },
@@ -51,7 +94,14 @@ export function createSqliteStore(path: string): Store {
     },
 
     async finishReview(reviewId, r) {
-      db.prepare("UPDATE reviews SET status = ?, note = ?, findings_json = ?, finished_at = ? WHERE id = ?").run(r.status, r.note ?? null, JSON.stringify(r.findings), now(), reviewId);
+      db.prepare("UPDATE reviews SET status = ?, note = ?, findings_json = ?, meta_json = ?, finished_at = ? WHERE id = ?").run(
+        r.status,
+        r.note ?? null,
+        JSON.stringify(r.findings),
+        r.meta === undefined ? null : JSON.stringify(r.meta),
+        now(),
+        reviewId,
+      );
     },
 
     async recordUsage(reviewId, items) {
