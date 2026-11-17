@@ -1,10 +1,12 @@
 import { z } from "zod";
-import type { AgentTool } from "./model/provider.ts";
+import { untrusted, type AgentTool } from "./model/provider.ts";
 import type { RepoTools } from "./repo-tools.ts";
 
 /** Read-only repository tools for review agents. Errors come back as `ERROR: …` via runToolSafely. */
 export function toAgentTools(tools: RepoTools): AgentTool[] {
-  return [
+  // Everything read from the PR checkout is untrusted: wrap every tool result.
+  const wrap = (t: AgentTool): AgentTool => ({ ...t, run: async (i: any) => untrusted("tool_output", await t.run(i), { tool: t.name }) });
+  return ([
     {
       name: "read_file",
       description: "Read a file from the PR checkout. Optional 1-based start/end line. Lines are prefixed with their number.",
@@ -41,5 +43,5 @@ export function toAgentTools(tools: RepoTools): AgentTool[] {
       input: z.object({ sha: z.string() }),
       run: (i: { sha: string }) => tools.gitShow(i.sha),
     },
-  ];
+  ] as AgentTool[]).map(wrap);
 }

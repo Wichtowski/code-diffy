@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import Database from "better-sqlite3";
 import type { Finding, ReviewDetail, ReviewSummary, Store, Usage, UsageRow } from "@diffy/core";
 
+const STALE_RUNNING_MS = 30 * 60 * 1000;
 const SCHEMA = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
 
 export function createSqliteStore(path: string): Store {
@@ -77,6 +78,9 @@ export function createSqliteStore(path: string): Store {
 
     async startReview(r) {
       const id = randomUUID();
+      // A crashed process leaves rows "running" forever; treat runs older than 30 minutes as failed.
+      const stale = new Date(Date.now() - STALE_RUNNING_MS).toISOString();
+      db.prepare("UPDATE reviews SET status = 'failed', note = 'interrupted (stale running review)', finished_at = ? WHERE status = 'running' AND started_at < ?").run(now(), stale);
       try {
         db.prepare("INSERT INTO reviews (id, project_id, pr_number, head_sha, trigger, status, started_at) VALUES (?, ?, ?, ?, ?, 'running', ?)").run(
           id,

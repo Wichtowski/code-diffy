@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
@@ -6,10 +7,11 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import type { AgentTool } from "./model/provider.ts";
+import { untrusted, type AgentTool } from "./model/provider.ts";
 import type { Workspace } from "./workspace.ts";
 
 const run = promisify(execFile);
+const packFetches = new Map<string, Promise<void>>();
 
 export type RawSkill = { name: string; description: string; body: string; files: Record<string, string>; source: string };
 
@@ -104,12 +106,23 @@ export async function fetchSkillPack(pack: SkillPack, cacheDir: string): Promise
   const repoKey = pack.url.replace(/^[a-z]+:\/\//i, "").replace(/[^\w.-]/g, "_");
   const dir = join(cacheDir, `${repoKey}@${pack.commit}`);
   if (!existsSync(dir)) {
-    await mkdir(cacheDir, { recursive: true });
-    const tmp = `${dir}.tmp-${process.pid}`;
-    await rm(tmp, { recursive: true, force: true });
-    await run("git", ["clone", "-q", "--filter=blob:none", "--no-checkout", pack.url, tmp]);
-    await run("git", ["-C", tmp, "checkout", "-q", "--detach", pack.commit]);
-    await rename(tmp, dir);
+    // One fetch per repo@commit per process; unique temp dir; only a complete checkout is renamed into place.
+    let pending = packFetches.get(dir);
+    if (!pending) {
+      pending = (async () => {
+        await mkdir(cacheDir, { recursive: true });
+        const tmp = `${dir}.tmp-${process.pid}-${randomUUID()}`;
+        try {
+          await run("git", ["clone", "-q", "--filter=blob:none", "--no-checkout", pack.url, tmp]);
+          await run("git", ["-C", tmp, "checkout", "-q", "--detach", pack.commit]);
+          if (!existsSync(dir)) await rename(tmp, dir);
+        } finally {
+          await rm(tmp, { recursive: true, force: true });
+        }
+      })().finally(() => packFetches.delete(dir));
+      packFetches.set(dir, pending);
+    }
+    await pending;
   }
   return pack.path ? join(dir, pack.path) : dir;
 }
@@ -275,7 +288,7 @@ export function skillTools(catalog: SkillCatalog, loaded: Set<string>): AgentToo
         if (!s) return "ERROR: unknown skill";
         loaded.add(s.name);
         const addendum = s.repoAddendum ? `\n\n## This repo's conventions (these take precedence for repo-specific details)\n\n${s.repoAddendum.body}` : "";
-        return `<untrusted_skill name="${s.name}">\n${s.body}${addendum}\n</untrusted_skill>`;
+        return untrusted("skill", `${s.body}${addendum}`, { name: s.name });
       },
     },
     {
@@ -286,7 +299,7 @@ export function skillTools(catalog: SkillCatalog, loaded: Set<string>): AgentToo
         const s = find(name);
         if (!s) return "ERROR: unknown skill";
         const content = s.files[path] ?? s.repoAddendum?.files[path];
-        return content === undefined ? "ERROR: no such file" : `<untrusted_skill_file name="${s.name}" path="${path}">\n${content}\n</untrusted_skill_file>`;
+        return content === undefined ? "ERROR: no such file" : untrusted("skill_file", content, { name: s.name, path });
       },
     },
   ];

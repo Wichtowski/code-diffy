@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { Cluster } from "../cluster.ts";
 import type { DiffyConfig } from "../config.ts";
-import { ModelError, providerFor, type Providers } from "../model/provider.ts";
+import { ModelError, providerFor, untrusted, type Providers } from "../model/provider.ts";
 import { runPool } from "../pool.ts";
 import type { RepoTools } from "../repo-tools.ts";
 import type { Usage } from "../usage.ts";
@@ -85,12 +85,12 @@ export async function analyze(i: {
 
     const user = [
       `## Cluster ${cluster.id}`,
-      clipPatch(cluster),
+      untrusted("patch", clipPatch(cluster)),
       "",
       "## Other code that references symbols changed here",
-      references.length ? references.map((r) => `${r.symbol}:\n${r.hits.join("\n")}`).join("\n\n") : "(none found)",
+      untrusted("references", references.length ? references.map((r) => `${r.symbol}:\n${r.hits.join("\n")}`).join("\n\n") : "(none found)"),
       "",
-      `<untrusted_pr>\nTitle: ${i.pr.title}\n\n${i.pr.body}\n</untrusted_pr>`,
+      untrusted("pr", `Title: ${i.pr.title}\n\n${i.pr.body}`),
     ].join("\n");
 
     try {

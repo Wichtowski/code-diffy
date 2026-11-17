@@ -52,3 +52,6 @@ CREATE TABLE IF NOT EXISTS replies (
   body TEXT NOT NULL,
   at TEXT NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS usage_by_review ON usage (review_id);
+CREATE INDEX IF NOT EXISTS reviews_by_project ON reviews (project_id, started_at);

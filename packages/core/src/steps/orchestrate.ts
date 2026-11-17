@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { DiffyConfig, ModelRole } from "../config.ts";
 import { FindingsSubmissionSchema, type FindingsSubmission } from "../findings.ts";
-import { ModelError, providerFor, type AgentTool, type Providers, type StopReason } from "../model/provider.ts";
+import { ModelError, providerFor, untrusted, type AgentTool, type Providers, type StopReason } from "../model/provider.ts";
 import { runPool } from "../pool.ts";
 import { catalogPrompt, similarity, skillTools, type SkillCatalog } from "../skills.ts";
 import type { Usage } from "../usage.ts";
@@ -58,9 +58,11 @@ const PLAN_SYSTEM = `You are the lead reviewer. Decide how to review this pull r
 - Assign 1-3 skills from the catalog to every unit (and soloSkills for solo) — the most relevant reviewer playbooks for that unit's question.
 Use cluster ids exactly as given.`;
 
+const prBlock = (pr: { title: string; body: string }) => untrusted("pr", `Title: ${pr.title}\n\n${pr.body}`);
+
 function clusterSummary(c: ClusterReport): string {
   const a = c.analysis;
-  return [
+  return untrusted("triage", [
     `### ${c.cluster.id} — severity ${c.severity}`,
     `files: ${c.cluster.files.map((f) => `${f.path} (+${f.addedLines}/-${f.deletedLines})`).join(", ")}`,
     a ? `type: ${a.changeType}; risk: ${a.risk}${a.riskReasons.length ? ` (${a.riskReasons.join("; ")})` : ""}` : "analysis: unavailable",
@@ -69,13 +71,14 @@ function clusterSummary(c: ClusterReport): string {
     c.references.length ? `referenced from: ${c.references.map((r) => `${r.symbol} (${r.hits.length})`).join(", ")}` : "",
   ]
     .filter(Boolean)
-    .join("\n");
+    .join("\n"));
 }
 
 function patchesFor(clusters: ClusterReport[]): string {
   const lines: string[] = [];
   for (const c of clusters) for (const f of c.cluster.files) lines.push(`### ${f.path}`, ...f.patch.split("\n"));
-  return lines.length > MAX_UNIT_PATCH_LINES ? lines.slice(0, MAX_UNIT_PATCH_LINES).join("\n") + "\n…[patch truncated; use read_file]" : lines.join("\n");
+  const text = lines.length > MAX_UNIT_PATCH_LINES ? lines.slice(0, MAX_UNIT_PATCH_LINES).join("\n") + "\n…[patch truncated; use read_file]" : lines.join("\n");
+  return untrusted("patch", text);
 }
 
 /** Best-matching catalog skills for a piece of text (by description similarity). */
@@ -109,7 +112,7 @@ export async function planReview(i: Omit<Common, "tools">): Promise<{ plan: Plan
       role: "orchestrator",
       model,
       system: [{ text: `${PLAN_SYSTEM}\n\n${catalogPrompt(i.catalog)}`, cache: true }, { text: `## Repo brief\n${i.brief}`, cache: true }],
-      user: [`At most ${i.config.maxWorkers} units.`, "## Clusters", ...i.report.clusters.map(clusterSummary), "", `<untrusted_pr>\nTitle: ${i.pr.title}\n\n${i.pr.body}\n</untrusted_pr>`].join("\n"),
+      user: [`At most ${i.config.maxWorkers} units.`, "## Clusters", ...i.report.clusters.map(clusterSummary), "", prBlock(i.pr)].join("\n"),
       schema: PlanSchema,
     });
     plan = r.output;
@@ -139,7 +142,13 @@ async function runAgent(
   const loaded = new Set<string>();
   const model = i.config.models[o.role];
   const assignedLine = o.assigned.length ? `\n\nYour assigned skills (load them first with load_skill): ${o.assigned.join(", ")}` : "";
-  const r = await providerFor(model, i.providers).runAgent({
+  let provider;
+  try {
+    provider = providerFor(model, i.providers);
+  } catch (e) {
+    return { submission: null, stopReason: "error", error: (e as Error).message, usage: [], skillsLoaded: [] };
+  }
+  const r = await provider.runAgent({
     role: o.role,
     model,
     system: [
@@ -162,7 +171,7 @@ export async function runSolo(i: Common, skills: string[]): Promise<AgentOutcome
   return runAgent(i, {
     role: "orchestrator",
     instructions: "You are the lead reviewer and review this whole pull request yourself.",
-    user: ["## Triage", ...i.report.clusters.map(clusterSummary), "", "## Patches", patchesFor(i.report.clusters), "", `<untrusted_pr>\nTitle: ${i.pr.title}\n\n${i.pr.body}\n</untrusted_pr>`].join("\n"),
+    user: ["## Triage", ...i.report.clusters.map(clusterSummary), "", "## Patches", patchesFor(i.report.clusters), "", prBlock(i.pr)].join("\n"),
     assigned: skills,
     maxTurns: i.config.maxAgentTurns.lead,
   });
@@ -174,7 +183,7 @@ export async function runWorkers(i: Common, units: Unit[]): Promise<{ results: W
     const out = await runAgent(i, {
       role: unit.tier === "small" ? "workerSmall" : "workerMedium",
       instructions: `You are a review worker. Answer this question about the pull request, and report anything else important you find in these files:\n${unit.question}`,
-      user: ["## Your clusters", ...clusters.map(clusterSummary), "", "## Patches", patchesFor(clusters), "", `<untrusted_pr>\nTitle: ${i.pr.title}\n\n${i.pr.body}\n</untrusted_pr>`].join("\n"),
+      user: ["## Your clusters", ...clusters.map(clusterSummary), "", "## Patches", patchesFor(clusters), "", prBlock(i.pr)].join("\n"),
       assigned: unit.skills,
       maxTurns: i.config.maxAgentTurns.worker,
     });
@@ -201,12 +210,10 @@ export async function synthesize(i: Common, results: WorkerResult[]): Promise<Ag
       "## Triage",
       ...i.report.clusters.map(clusterSummary),
       "",
-      "<untrusted_worker_output>",
-      workerOutput,
-      "</untrusted_worker_output>",
+      untrusted("worker_output", workerOutput),
       "",
       `Submit at most ${i.config.maxFindings * 2} findings.`,
-      `<untrusted_pr>\nTitle: ${i.pr.title}\n\n${i.pr.body}\n</untrusted_pr>`,
+      prBlock(i.pr),
     ].join("\n"),
     assigned: [],
     maxTurns: i.config.maxAgentTurns.lead,

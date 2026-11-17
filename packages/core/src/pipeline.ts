@@ -1,3 +1,4 @@
+import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { clusterFiles } from "./cluster.ts";
 import { resolveConfig, type DiffyConfig } from "./config.ts";
@@ -68,7 +69,11 @@ export async function reviewWorkspace(i: {
   projectId: string;
   headSha: string;
   fromSha: string;
+  /** Base-branch commit the repo brief is built from (never a PR commit). */
+  briefSha: string;
   configRef: string;
+  /** Filled as model calls happen, so the caller can record spend even if this throws. */
+  usageSink?: Usage[];
   pr: { title: string; body: string };
   orgConfig: DiffyConfig;
   providers: Providers;
@@ -90,10 +95,10 @@ export async function reviewWorkspace(i: {
     return { outcome: emptyOutcome("skipped", "Nothing to review", { ignored: ignoredPaths, configErrors, durationMs: Date.now() - started }), diffFiles };
   }
 
-  const usage: Usage[] = [];
+  const usage: Usage[] = i.usageSink ?? [];
   const repoTools = createRepoTools(i.ws);
   const clusters = clusterFiles(kept, (p) => repoTools.importsOf(p));
-  const { brief, usage: briefUsage } = await getOrCreateBrief({ projectId: i.projectId, baseSha: i.fromSha, ws: i.ws, config, providers: i.providers, store: i.store });
+  const { brief, usage: briefUsage } = await getOrCreateBrief({ projectId: i.projectId, baseSha: i.briefSha, ws: i.ws, config, providers: i.providers, store: i.store });
   if (briefUsage) usage.push(briefUsage);
 
   const catalog = await loadCatalog(i.ws, i.configRef, config, languagesOf(kept.map((f) => f.path)), i.workdir);
@@ -144,15 +149,21 @@ export async function runPipeline(
 
   const dir = join(deps.workdir, "checkouts", `${job.projectId.replace("/", "__")}-${job.prNumber}-${pr.headSha.slice(0, 12)}-${Date.now()}`);
   let ws: Workspace | null = null;
+  const usageSink: Usage[] = [];
+  let usageRecorded = false;
   try {
     ws = await Workspace.clone({ url: await deps.vcs.cloneUrl(job.projectId), dir, headSha: pr.headSha });
+    const mergeBase = await ws.mergeBase(`origin/${pr.baseRef}`, pr.headSha);
     const last = job.mode === "delta" ? await deps.store.lastReviewedSha(job.projectId, job.prNumber) : null;
-    const fromSha = last ?? (await ws.mergeBase(`origin/${pr.baseRef}`, pr.headSha));
+    // After a force-push/rebase the last reviewed commit is gone or unrelated: fall back to a full review.
+    const fromSha = last && last !== pr.headSha && (await ws.isAncestor(last, pr.headSha)) ? last : mergeBase;
     const { outcome, diffFiles } = await reviewWorkspace({
       ws,
       projectId: job.projectId,
       headSha: pr.headSha,
       fromSha,
+      briefSha: mergeBase,
+      usageSink,
       configRef: `origin/${pr.defaultBranch}`,
       pr: { title: pr.title, body: pr.body },
       orgConfig: deps.orgConfig,
@@ -162,15 +173,18 @@ export async function runPipeline(
     });
     // Record spend before posting, so a GitHub failure never hides billed tokens.
     await deps.store.recordUsage(started.reviewId, outcome.usage);
+    usageRecorded = true;
     const links = await deps.vcs.postReview(job.projectId, job.prNumber, pr.headSha, outcome, diffFiles);
     for (const l of links) await deps.store.linkComment(started.reviewId, l.findingId, l.commentId);
     const { usage: _u, findings, ...meta } = outcome;
     await deps.store.finishReview(started.reviewId, { status: outcome.status, findings, note: outcome.note, meta: { ...meta, mode: job.mode, fromSha } });
     return outcome;
   } catch (e) {
+    if (!usageRecorded) await deps.store.recordUsage(started.reviewId, usageSink).catch(() => undefined);
     await deps.store.finishReview(started.reviewId, { status: "failed", findings: [], note: (e as Error).message });
     throw e;
   } finally {
-    await ws?.dispose();
+    if (ws) await ws.dispose();
+    else await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
 }

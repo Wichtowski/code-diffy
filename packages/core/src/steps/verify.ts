@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { DiffyConfig } from "../config.ts";
 import type { CandidateFinding, Finding } from "../findings.ts";
-import { ModelError, providerFor, type Providers } from "../model/provider.ts";
+import { ModelError, providerFor, untrusted, type Providers } from "../model/provider.ts";
 import type { RepoTools } from "../repo-tools.ts";
 import type { Usage } from "../usage.ts";
 
@@ -62,7 +62,7 @@ export async function verifyFindings(i: {
       role: "verify",
       model,
       system: [{ text: VERIFY_SYSTEM, cache: true }],
-      user: `<untrusted_candidates>\n${blocks.join("\n\n")}\n</untrusted_candidates>`,
+      user: untrusted("candidates", blocks.join("\n\n")),
       schema: z.object({ keep: z.array(z.object({ index: z.number().int().min(0), confidence: z.number().min(0).max(1) })) }),
     });
     keep = r.output.keep;

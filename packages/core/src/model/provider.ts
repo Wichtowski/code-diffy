@@ -43,6 +43,18 @@ export interface ModelProvider {
   runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
 }
 
+/**
+ * Wrap untrusted text in `<untrusted_${tag}>` and neutralise any untrusted-tag markup inside it,
+ * so content cannot close the wrapper and pose as instructions.
+ */
+export function untrusted(tag: string, text: string, attrs: Record<string, string> = {}): string {
+  const safe = text.replace(/<(\/?)untrusted/gi, "‹$1untrusted");
+  const a = Object.entries(attrs)
+    .map(([k, v]) => ` ${k}="${v.replace(/[^\w.@/:-]/g, "_")}"`)
+    .join("");
+  return `<untrusted_${tag}${a}>\n${safe}\n</untrusted_${tag}>`;
+}
+
 export class ModelError extends Error {
   /** Tokens billed for the failed call, so callers can still record spend. */
   readonly usage?: Usage;

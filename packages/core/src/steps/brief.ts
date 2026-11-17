@@ -1,7 +1,7 @@
 import picomatch from "picomatch";
 import { z } from "zod";
 import type { DiffyConfig } from "../config.ts";
-import { ModelError, providerFor, type Providers } from "../model/provider.ts";
+import { ModelError, providerFor, untrusted, type Providers } from "../model/provider.ts";
 import type { Store } from "../store.ts";
 import type { Usage } from "../usage.ts";
 import type { Workspace } from "../workspace.ts";
@@ -45,11 +45,9 @@ export async function getOrCreateBrief(i: {
 
   const user = [
     `## File tree (${Math.min(paths.length, MAX_TREE_PATHS)} of ${paths.length} paths)`,
-    paths.slice(0, MAX_TREE_PATHS).join("\n"),
+    untrusted("file_tree", paths.slice(0, MAX_TREE_PATHS).join("\n")),
     "",
-    "<untrusted_repo_docs>",
-    docs.join("\n\n") || "(no documentation files found)",
-    "</untrusted_repo_docs>",
+    untrusted("repo_docs", docs.join("\n\n") || "(no documentation files found)"),
   ].join("\n");
 
   const model = i.config.models.brief;

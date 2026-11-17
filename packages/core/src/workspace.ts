@@ -62,6 +62,11 @@ export class Workspace {
     return (await git(this.root, ["merge-base", a, b])).stdout.trim();
   }
 
+  /** True when `ancestor` is reachable and an ancestor of `of` (false after force-push/rebase). */
+  async isAncestor(ancestor: string, of: string): Promise<boolean> {
+    return (await git(this.root, ["merge-base", "--is-ancestor", ancestor, of], { allowFail: true })).code === 0;
+  }
+
   async readTextAtRef(ref: string, path: string): Promise<string | null> {
     const r = await git(this.root, ["show", `${ref}:${path}`], { allowFail: true });
     return r.code === 0 ? r.stdout : null;
