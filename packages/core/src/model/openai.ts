@@ -175,3 +175,8 @@ export async function checkOpenAIModels(client: OpenAI, models: string[]): Promi
   for await (const m of client.models.list() as AsyncIterable<{ id: string }>) available.add(m.id);
   return [...new Set(models)].filter((m) => !available.has(m));
 }
+
+/** Same check with a client created from an API key (keeps the openai dependency inside core). */
+export function checkOpenAIModelsForKey(apiKey: string, models: string[]): Promise<string[]> {
+  return checkOpenAIModels(new OpenAI({ apiKey }), models);
+}

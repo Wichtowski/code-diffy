@@ -1,0 +1,18 @@
+{
+  "name": "@diffy/server",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "tsx --env-file-if-exists=../../.env src/main.ts"
+  },
+  "dependencies": {
+    "@diffy/core": "workspace:*",
+    "@diffy/dashboard": "workspace:*",
+    "@diffy/store-sqlite": "workspace:*",
+    "@diffy/vcs-github": "workspace:*",
+    "octokit": "^5.0.5",
+    "smee-client": "^5.0.0",
+    "yaml": "^2.9.1"
+  }
+}
