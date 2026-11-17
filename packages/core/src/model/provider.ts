@@ -1,0 +1,67 @@
+import type { z } from "zod";
+import type { RoleModel } from "../config.ts";
+import type { Usage } from "../usage.ts";
+
+export type AgentTool = {
+  name: string;
+  description: string;
+  input: z.ZodObject<any>;
+  run(input: any): Promise<string>;
+};
+
+/** `cache` is a hint (Anthropic uses it; OpenAI relies on prefix caching, so stable blocks go first). */
+export type PromptBlock = { text: string; cache?: boolean };
+
+export type StopReason = "submitted" | "max_turns" | "refusal" | "max_tokens" | "error";
+
+export type StructuredRequest<T> = {
+  role: string;
+  model: RoleModel;
+  system: PromptBlock[];
+  user: string;
+  schema: z.ZodType<T>;
+  maxTokens?: number;
+};
+
+export type AgentRequest<T> = {
+  role: string;
+  model: RoleModel;
+  system: PromptBlock[];
+  user: string;
+  tools: AgentTool[];
+  submit: { name: string; description: string; schema: z.ZodType<T> };
+  /** Returning a string rejects a submit call: the model gets `ERROR: <string>` and the loop continues. */
+  beforeSubmit?: () => string | null;
+  maxTurns: number;
+};
+
+export type AgentResult<T> = { output: T | null; stopReason: StopReason; error?: string; usage: Usage[] };
+
+export interface ModelProvider {
+  readonly name: "openai" | "anthropic";
+  structured<T>(req: StructuredRequest<T>): Promise<{ output: T; usage: Usage }>;
+  runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
+}
+
+export class ModelError extends Error {}
+
+export type Providers = Partial<Record<"openai" | "anthropic", ModelProvider>>;
+
+export function providerFor(model: RoleModel, providers: Providers): ModelProvider {
+  const p = providers[model.provider];
+  if (!p) throw new ModelError(`provider ${model.provider} is not configured (needed for model ${model.model})`);
+  return p;
+}
+
+/** Run one tool call, turning thrown errors into an `ERROR:` result the model can read. */
+export async function runToolSafely(tools: AgentTool[], name: string, input: unknown): Promise<string> {
+  const tool = tools.find((t) => t.name === name);
+  if (!tool) return "ERROR: unknown tool";
+  const parsed = tool.input.safeParse(input);
+  if (!parsed.success) return `ERROR: invalid input: ${parsed.error.issues.map((i) => i.message).join("; ")}`;
+  try {
+    return await tool.run(parsed.data);
+  } catch (e) {
+    return `ERROR: ${(e as Error).message}`;
+  }
+}
