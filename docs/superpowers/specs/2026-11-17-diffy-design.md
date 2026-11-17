@@ -1,7 +1,7 @@
 # Diffy — AI code review for the org (design)
 
 Date: 2026-11-17
-Status: revision 2 (orchestrator + workers, OpenAI-first, feedback in M1, code-execution sandbox), awaiting approval
+Status: revision 3 (adds skills, §8); rev 2 approved 2026-11-17
 
 ## 1. Intent and the why
 
@@ -208,3 +208,23 @@ The pitch shows a **live, running demo** on a **fake demo repo**.
 - Repo brief format and size.
 - How evals are run (strongly recommended: a fixed set of real past PRs with known issues to tune prompts and the verifier).
 - Exact `.diffy.yml` schema shape.
+
+## 8. Revision 3 — Skills for review agents (user's decision, 2026-11-17)
+
+Agents must have **skills** at their disposal and must use them.
+
+- **Sources** (loaded per review):
+  1. **Bundled Diffy skills** (`skills/` in this repo): a few review skills (data access, money handling, security for TypeScript, test quality).
+  2. **Org skill packs** (org config, e.g. superpowers, ecc): git URL + **pinned commit** + optional path; loaded, not vendored. Licenses checked before org rollout.
+  3. **Repo skills**: `.claude/skills/**/SKILL.md`, `.agents/skills/**/SKILL.md`, `skills/**/SKILL.md`, read from the **default branch only**.
+- **Format**: `SKILL.md` with YAML frontmatter `name`, `description`; other files in the skill directory are readable through a tool.
+- **Relevance filter**: only review-relevant skills reach agents (keyword/tag filter for review, security, testing, language patterns; plus the PR's languages). Writing/process skills (brainstorming, git workflow, plan execution) are excluded.
+- **Combination rule (user's decision: org baseline + repo conventions)**:
+  - Bundled and org-pack skills form the **org layer**; if both have the same name, the org pack wins.
+  - A repo skill that overlaps an org skill (same name, or description similarity above a threshold) becomes an **addendum** to it: `load_skill` returns the org text, then a section "This repo's conventions (these take precedence for repo-specific details)".
+  - An org skill marked **`locked: true`** in org config gets no addendum; the repo version is dropped and noted.
+  - Repo skills with no overlap are added as their own skills.
+  - Exact duplicates (same normalized content) are dropped and noted.
+- **Disposition**: every agent's system prompt contains the skill catalog (name + one-line description, stable and cacheable); tools `load_skill(name)` and `read_skill_file(name, path)`. Prompts say tool names inside skills refer to other environments; apply the guidance with the agent's own tools.
+- **Must use**: the orchestrator assigns 1–3 skills to each unit (also in solo mode); `submit_findings` is rejected until the agent has loaded its assigned skills; each finding may name the skill that guided it, shown in the summary.
+- **Safety**: skill text from packs and repos is untrusted guidance and cannot override core rules (read-only tools, advisory only, evidence required).

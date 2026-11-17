@@ -1,5 +1,5 @@
 export type Usage = {
-  provider: "openai" | "anthropic";
+  provider: "openai" | "anthropic" | "google" | "azure" | "other";
   model: string;
   role: string;
   inputTokens: number;
