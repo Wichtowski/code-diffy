@@ -7,3 +7,4 @@ export * from "./workspace.ts";
 export * from "./repo-tools.ts";
 export * from "./model/provider.ts";
 export * from "./model/fake.ts";
+export * from "./model/openai.ts";

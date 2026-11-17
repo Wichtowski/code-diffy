@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "openai": "^7.57.0",
     "picomatch": "^4.0.7",
     "yaml": "^2.9.1",
     "zod": "^4.1.0"
