@@ -1,0 +1,160 @@
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import type { PriceTable } from "./usage.ts";
+
+export type ModelRole = "analysis" | "brief" | "orchestrator" | "workerSmall" | "workerMedium" | "verify";
+export const MODEL_ROLES: ModelRole[] = ["analysis", "brief", "orchestrator", "workerSmall", "workerMedium", "verify"];
+
+export type Effort = "low" | "medium" | "high";
+export type RoleModel = { provider: "openai" | "anthropic"; model: string; effort?: Effort };
+
+export type DiffyConfig = {
+  ignore: string[];
+  triggers: { label: string; readyForReview: boolean };
+  maxFindings: number;
+  maxReviewFiles: number;
+  maxWorkers: number;
+  maxConcurrentWorkers: number;
+  maxAgentTurns: { worker: number; lead: number };
+  models: Record<ModelRole, RoleModel>;
+  contextFiles: string[];
+  budgetUsdPerMonth: number;
+  prices: PriceTable;
+};
+
+export const DEFAULT_IGNORE = [
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/yarn.lock",
+  "**/*.lock",
+  "**/go.sum",
+  "**/dist/**",
+  "**/build/**",
+  "**/vendor/**",
+  "**/node_modules/**",
+  "**/*.min.js",
+  "**/*.min.css",
+  "**/*.map",
+  "**/*.snap",
+  "**/generated/**",
+];
+
+export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
+  const large = env.DIFFY_OPENAI_LARGE_MODEL || "gpt-6-astra";
+  const small = env.DIFFY_OPENAI_SMALL_MODEL || large;
+  return {
+    ignore: [...DEFAULT_IGNORE],
+    triggers: { label: "diffy-review", readyForReview: true },
+    maxFindings: 10,
+    maxReviewFiles: 40,
+    maxWorkers: 8,
+    maxConcurrentWorkers: 4,
+    maxAgentTurns: { worker: 30, lead: 40 },
+    models: {
+      analysis: { provider: "openai", model: small },
+      brief: { provider: "openai", model: large },
+      orchestrator: { provider: "openai", model: large, effort: "high" },
+      workerSmall: { provider: "openai", model: small },
+      workerMedium: { provider: "openai", model: large, effort: "medium" },
+      verify: { provider: "openai", model: large, effort: "medium" },
+    },
+    contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
+    budgetUsdPerMonth: 20,
+    prices: {},
+  };
+}
+
+const RoleModelSchema = z
+  .object({
+    provider: z.enum(["openai", "anthropic"]),
+    model: z.string().min(1),
+    effort: z.enum(["low", "medium", "high"]).optional(),
+  })
+  .strict();
+
+const posInt = z.number().int().positive();
+
+const RepoConfigSchema = z
+  .object({
+    ignore: z.array(z.string()),
+    triggers: z.object({ label: z.string().min(1), readyForReview: z.boolean() }).partial().strict(),
+    maxFindings: posInt,
+    maxReviewFiles: posInt,
+    maxWorkers: posInt,
+    maxConcurrentWorkers: posInt,
+    maxAgentTurns: z.object({ worker: posInt, lead: posInt }).partial().strict(),
+    models: z
+      .object(Object.fromEntries(MODEL_ROLES.map((r) => [r, RoleModelSchema])) as Record<ModelRole, typeof RoleModelSchema>)
+      .partial()
+      .strict(),
+    contextFiles: z.array(z.string()),
+    budgetUsdPerMonth: z.number().nonnegative(),
+  })
+  .partial()
+  .strict();
+
+function union(a: string[], b: string[] | undefined): string[] {
+  return b ? [...new Set([...a, ...b])] : a;
+}
+
+function minOf(a: number, b: number | undefined): number {
+  return b === undefined ? a : Math.min(a, b);
+}
+
+/** Merge a repo's `.diffy.yml` into the org config. The repo can only restrict, never raise. */
+export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { config: DiffyConfig; errors: string[] } {
+  if (repoYaml === null || repoYaml.trim() === "") return { config: org, errors: [] };
+
+  let raw: unknown;
+  try {
+    raw = parseYaml(repoYaml);
+  } catch (e) {
+    return { config: org, errors: [`.diffy.yml is not valid YAML: ${(e as Error).message}`] };
+  }
+  if (raw === null || raw === undefined) return { config: org, errors: [] };
+  if (typeof raw === "object" && "prices" in raw) {
+    return { config: org, errors: [".diffy.yml cannot set prices; they are set by the org"] };
+  }
+  const parsed = RepoConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { config: org, errors: [`.diffy.yml is invalid: ${z.prettifyError(parsed.error)}`] };
+  }
+  const repo = parsed.data;
+  const errors: string[] = [];
+
+  const models = { ...org.models };
+  for (const role of MODEL_ROLES) {
+    const wanted = repo.models?.[role];
+    if (!wanted) continue;
+    const current = org.models[role];
+    if (wanted.model === current.model && wanted.provider === current.provider) {
+      models[role] = { ...current, ...wanted };
+      continue;
+    }
+    const wantedPrice = org.prices[wanted.model];
+    const currentPrice = org.prices[current.model];
+    if (wantedPrice && currentPrice && wantedPrice.input <= currentPrice.input) {
+      models[role] = wanted;
+    } else {
+      errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
+    }
+  }
+
+  const config: DiffyConfig = {
+    ignore: union(org.ignore, repo.ignore),
+    triggers: { ...org.triggers, ...repo.triggers },
+    maxFindings: minOf(org.maxFindings, repo.maxFindings),
+    maxReviewFiles: minOf(org.maxReviewFiles, repo.maxReviewFiles),
+    maxWorkers: minOf(org.maxWorkers, repo.maxWorkers),
+    maxConcurrentWorkers: minOf(org.maxConcurrentWorkers, repo.maxConcurrentWorkers),
+    maxAgentTurns: {
+      worker: minOf(org.maxAgentTurns.worker, repo.maxAgentTurns?.worker),
+      lead: minOf(org.maxAgentTurns.lead, repo.maxAgentTurns?.lead),
+    },
+    models,
+    contextFiles: union(org.contextFiles, repo.contextFiles),
+    budgetUsdPerMonth: minOf(org.budgetUsdPerMonth, repo.budgetUsdPerMonth),
+    prices: org.prices,
+  };
+  return { config, errors };
+}
