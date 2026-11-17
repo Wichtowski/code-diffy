@@ -1,5 +1,6 @@
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import type { SkillPack } from "./skills.ts";
 import type { PriceTable } from "./usage.ts";
 
 export type ModelRole = "analysis" | "brief" | "orchestrator" | "workerSmall" | "workerMedium" | "verify";
@@ -20,6 +21,10 @@ export type DiffyConfig = {
   contextFiles: string[];
   budgetUsdPerMonth: number;
   prices: PriceTable;
+  /** Org-only: pinned skill packs (e.g. superpowers, ecc). */
+  skillPacks: SkillPack[];
+  /** Org-only: org skills a repo skill may not extend. */
+  lockedSkills: string[];
 };
 
 export const DEFAULT_IGNORE = [
@@ -61,6 +66,8 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
     contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
     budgetUsdPerMonth: 20,
     prices: {},
+    skillPacks: [],
+    lockedSkills: [],
   };
 }
 
@@ -112,8 +119,9 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     return { config: org, errors: [`.diffy.yml is not valid YAML: ${(e as Error).message}`] };
   }
   if (raw === null || raw === undefined) return { config: org, errors: [] };
-  if (typeof raw === "object" && "prices" in raw) {
-    return { config: org, errors: [".diffy.yml cannot set prices; they are set by the org"] };
+  const orgOnly = ["prices", "skillPacks", "lockedSkills"].filter((k) => typeof raw === "object" && raw !== null && k in raw);
+  if (orgOnly.length) {
+    return { config: org, errors: [`.diffy.yml cannot set ${orgOnly.join(", ")}; they are set by the org`] };
   }
   const parsed = RepoConfigSchema.safeParse(raw);
   if (!parsed.success) {
@@ -155,6 +163,8 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     contextFiles: union(org.contextFiles, repo.contextFiles),
     budgetUsdPerMonth: minOf(org.budgetUsdPerMonth, repo.budgetUsdPerMonth),
     prices: org.prices,
+    skillPacks: org.skillPacks,
+    lockedSkills: org.lockedSkills,
   };
   return { config, errors };
 }

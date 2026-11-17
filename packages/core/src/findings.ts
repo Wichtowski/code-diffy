@@ -17,6 +17,8 @@ export const FindingSchema = z.object({
   body: z.string(),
   evidence: z.array(EvidenceSchema),
   unitId: z.string().optional(),
+  /** Name of the skill that guided this finding, if any. */
+  skill: z.string().optional(),
 });
 export type Finding = z.infer<typeof FindingSchema>;
 
