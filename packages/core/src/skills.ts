@@ -25,7 +25,8 @@ export type Skill = {
 
 export type SkillCatalog = { skills: Skill[]; notes: string[] };
 
-export type SkillPack = { name: string; url: string; commit: string; path?: string };
+/** `format: "agents"` packs hold one skill per `.md` file (frontmatter name/description), like ecc `agents/`. */
+export type SkillPack = { name: string; url: string; commit: string; path?: string; format?: "skills" | "agents" };
 
 const MAX_SKILL_FILE_BYTES = 50_000;
 const MAX_SKILL_FILES = 20;
@@ -62,9 +63,17 @@ async function walk(dir: string, out: string[] = []): Promise<string[]> {
 const isTextName = (p: string) => /\.(md|txt|ya?ml|json|ts|js|sh|py)$/i.test(p);
 
 /** Every `**\/SKILL.md` under `root`, with the text files in the same directory tree (excluding nested skills). */
-export async function loadSkillDir(root: string): Promise<RawSkill[]> {
+export async function loadSkillDir(root: string, format: "skills" | "agents" = "skills"): Promise<RawSkill[]> {
   if (!existsSync(root)) return [];
   const all = await walk(root);
+  if (format === "agents") {
+    const out: RawSkill[] = [];
+    for (const p of all.filter((x) => x.endsWith(".md")).sort()) {
+      const parsed = parseSkillMd(await readFile(p, "utf8"), p);
+      if (parsed) out.push({ ...parsed, files: {}, source: relative(root, p).split(sep).join("/") });
+    }
+    return out;
+  }
   const skillDirs = all.filter((p) => p.endsWith(`${sep}SKILL.md`) || p === join(root, "SKILL.md")).map((p) => dirname(p));
   const skills: RawSkill[] = [];
   for (const dir of skillDirs) {
@@ -91,7 +100,9 @@ export async function loadBundledSkills(): Promise<RawSkill[]> {
 /** Clone a pinned pack once into `cacheDir/<name>@<commit>` and return its skills root. */
 export async function fetchSkillPack(pack: SkillPack, cacheDir: string): Promise<string> {
   if (!/^[0-9a-f]{7,40}$/i.test(pack.commit)) throw new Error(`skill pack ${pack.name}: commit must be a sha`);
-  const dir = join(cacheDir, `${pack.name.replace(/[^\w.-]/g, "_")}@${pack.commit}`);
+  // Keyed by url + commit so packs that share a repo (ecc skills + ecc agents) share one clone.
+  const repoKey = pack.url.replace(/^[a-z]+:\/\//i, "").replace(/[^\w.-]/g, "_");
+  const dir = join(cacheDir, `${repoKey}@${pack.commit}`);
   if (!existsSync(dir)) {
     await mkdir(cacheDir, { recursive: true });
     const tmp = `${dir}.tmp-${process.pid}`;
@@ -105,7 +116,7 @@ export async function fetchSkillPack(pack: SkillPack, cacheDir: string): Promise
 
 export async function loadPackSkills(pack: SkillPack, cacheDir: string): Promise<RawSkill[]> {
   const root = await fetchSkillPack(pack, cacheDir);
-  return (await loadSkillDir(root)).map((s) => ({ ...s, source: `pack:${pack.name}/${s.source}` }));
+  return (await loadSkillDir(root, pack.format ?? "skills")).map((s) => ({ ...s, source: `pack:${pack.name}/${s.source}` }));
 }
 
 /** Repo skills from `ref` (the default branch), never from the PR checkout. */
@@ -132,7 +143,17 @@ export async function loadRepoSkills(ws: Workspace, ref: string): Promise<RawSki
 }
 
 const RELEVANT = /review|security|vulnerab|test|quality|pattern|convention|lint|performance|accessib|api.design|database|error.handling/i;
-const IRRELEVANT = /brainstorm|\bplan(ning|s)?\b|commit|git.workflow|worktree|deploy|marketing|session|loop|orchestrat|onboard/i;
+const IRRELEVANT =
+  /brainstorm|\bplan(ning|s)?\b|commit|git.workflow|worktree|deploy|marketing|session|loop|orchestrat|onboard|healthcare|hipaa|\bemr\b|\bphi\b|defi|\bamm\b|trading|prediction.market|scientific|pubmed|uspto|openalex|bengali|yoruba|localization|osint|logistics|scheduling|agreement|crosspost|x-api|mailtrap|email|keccak|bounty|benchmark|harness|stocktake|configure-ecc|gateguard|hookify|council|leanrea|nasiko|cost-aware|prompt|llm|agentic|ai-first|\bgan\b|motion|design.system|interfaces.feel/i;
+
+/** Frameworks/ecosystems → the language a PR must use for the skill to count. */
+const ECOSYSTEMS: Record<string, string> = {
+  perl: "perl", django: "python", fastapi: "python", flask: "python", celery: "python", pytorch: "python",
+  laravel: "php", springboot: "java", spring: "java", quarkus: "java", jpa: "java",
+  swiftui: "swift", godot: "gdscript", gdscript: "gdscript", flutter: "dart", "react-native": "typescript",
+  dotnet: "csharp", fsharp: "fsharp", rails: "ruby", compose: "kotlin", harmonyos: "arkts", angular: "typescript",
+  nuxt: "vue", nestjs: "typescript", clickhouse: "sql", bun: "typescript",
+};
 
 const EXT_LANG: Record<string, string> = {
   ts: "typescript", tsx: "typescript", mts: "typescript", cts: "typescript",
@@ -159,6 +180,7 @@ export function isReviewRelevant(s: { name: string; description: string }, langu
   if (IRRELEVANT.test(text)) return false;
   const lower = text.toLowerCase();
   const mentioned = KNOWN_LANGUAGES.filter((l) => new RegExp(`\\b${l}\\b`).test(lower));
+  for (const [eco, lang] of Object.entries(ECOSYSTEMS)) if (new RegExp(`\\b${eco}\\b`).test(lower)) mentioned.push(lang);
   // Language-specific skills only count when the PR uses one of their languages.
   if (mentioned.length) return mentioned.some((l) => languages.includes(l === "golang" ? "go" : l) || (l === "javascript" && languages.includes("typescript")));
   return RELEVANT.test(text);

@@ -66,7 +66,11 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
     contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
     budgetUsdPerMonth: 20,
     prices: {},
-    skillPacks: [],
+    skillPacks: [
+      { name: "superpowers", url: "https://github.com/obra/superpowers", commit: "22f0b463e7a5e579904dd6211a520321035526f7", path: "skills" },
+      { name: "ecc", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "skills" },
+      { name: "ecc-agents", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "agents", format: "agents" },
+    ],
     lockedSkills: [],
   };
 }

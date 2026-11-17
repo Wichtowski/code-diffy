@@ -45,9 +45,14 @@ describe("loading", () => {
     const skills = await loadRepoSkills(ws, sha);
     expect(skills.map((s) => s.name)).toEqual(["ts-review"]);
   });
-  it("ships bundled review skills", async () => {
-    const names = (await loadBundledSkills()).map((s) => s.name).sort();
-    expect(names).toEqual(["review-data-access", "review-money-handling", "review-test-quality", "security-review-ts"]);
+  it("ships no hand-written bundled skills", async () => {
+    expect(await loadBundledSkills()).toEqual([]);
+  });
+  it("loads agent-style packs: every .md with name/description frontmatter is a skill", async () => {
+    const root = mkdtempSync(join(tmpdir(), "diffy-agents-"));
+    writeFiles(root, { "typescript-reviewer.md": md("typescript-reviewer", "Expert TypeScript code reviewer"), "README.md": "# not a skill" });
+    const skills = await loadSkillDir(root, "agents");
+    expect(skills.map((s) => s.name)).toEqual(["typescript-reviewer"]);
   });
 });
 
@@ -58,6 +63,12 @@ describe("isReviewRelevant", () => {
     expect(isReviewRelevant({ name: "kotlin-patterns", description: "Idiomatic Kotlin" }, ["typescript"])).toBe(false);
     expect(isReviewRelevant({ name: "brainstorming", description: "Use before any creative work" }, ["typescript"])).toBe(false);
     expect(isReviewRelevant({ name: "git-workflow", description: "Commit and review conventions" }, ["typescript"])).toBe(false);
+    expect(isReviewRelevant({ name: "perl-patterns", description: "Idiomatic Perl patterns" }, ["typescript"])).toBe(false);
+    expect(isReviewRelevant({ name: "django-patterns", description: "Django architecture patterns" }, ["typescript"])).toBe(false);
+    expect(isReviewRelevant({ name: "django-patterns", description: "Django architecture patterns" }, ["python"])).toBe(true);
+    expect(isReviewRelevant({ name: "healthcare-emr-patterns", description: "EMR development patterns" }, ["typescript"])).toBe(false);
+    expect(isReviewRelevant({ name: "defi-amm-security", description: "Security for AMM contracts" }, ["typescript"])).toBe(false);
+    expect(isReviewRelevant({ name: "security-review", description: "Security checklist for code review" }, ["typescript"])).toBe(true);
   });
 });
 
@@ -125,10 +136,20 @@ describe("buildCatalog", () => {
   });
 });
 
+describe("default packs", () => {
+  it("pins superpowers and ecc (skills + reviewer agents) as the org packs", () => {
+    const packs = defaultConfig({}).skillPacks;
+    expect(packs).toEqual([
+      { name: "superpowers", url: "https://github.com/obra/superpowers", commit: "22f0b463e7a5e579904dd6211a520321035526f7", path: "skills" },
+      { name: "ecc", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "skills" },
+      { name: "ecc-agents", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "agents", format: "agents" },
+    ]);
+  });
+});
+
 describe("config", () => {
   it("does not let a repo set skill packs or locked skills", () => {
     const org = defaultConfig({});
-    expect(org.skillPacks).toEqual([]);
     expect(org.lockedSkills).toEqual([]);
     for (const yaml of ["skillPacks: []", "lockedSkills: [x]"]) {
       const r = resolveConfig(org, yaml);

@@ -214,8 +214,8 @@ The pitch shows a **live, running demo** on a **fake demo repo**.
 Agents must have **skills** at their disposal and must use them.
 
 - **Sources** (loaded per review):
-  1. **Bundled Diffy skills** (`skills/` in this repo): a few review skills (data access, money handling, security for TypeScript, test quality).
-  2. **Org skill packs** (org config, e.g. superpowers, ecc): git URL + **pinned commit** + optional path; loaded, not vendored. Licenses checked before org rollout.
+  1. **Bundled Diffy skills**: none. The hand-written ones were dropped (user, 2026-11-17); the loader stays for future org-written skills in `skills/`.
+  2. **Org skill packs** — defaults (user's decision): **superpowers** (`obra/superpowers`, `skills/`) and **ecc** (`affaan-m/ecc`, `skills/` plus reviewer agents in `agents/` read as one skill per `.md`), each pinned to a commit; loaded, not vendored. Both MIT-licensed.
   3. **Repo skills**: `.claude/skills/**/SKILL.md`, `.agents/skills/**/SKILL.md`, `skills/**/SKILL.md`, read from the **default branch only**.
 - **Format**: `SKILL.md` with YAML frontmatter `name`, `description`; other files in the skill directory are readable through a tool.
 - **Relevance filter**: only review-relevant skills reach agents (keyword/tag filter for review, security, testing, language patterns; plus the PR's languages). Writing/process skills (brainstorming, git workflow, plan execution) are excluded.
