@@ -4,6 +4,11 @@ import {
   computeStats,
   loadPackSkills,
   monthOf,
+  normalizeSeverity,
+  reviewModeLabel,
+  SEVERITIES,
+  SEVERITY_ICON,
+  SEVERITY_LABEL,
   sumUsage,
   type DiffyConfig,
   type Finding,
@@ -17,7 +22,14 @@ const esc = (s: unknown) =>
 const money = (n: number) => `$${n.toFixed(2)}`;
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 const when = (iso: string | null) => (iso ? esc(iso.replace("T", " ").slice(0, 16)) : "—");
-const ICON: Record<string, string> = { risk: "🔴", warning: "🟠", info: "🔵" };
+// Old runs stored risk / warning / info; show everything on the five-level scale.
+const sevOf = (f: Finding) => normalizeSeverity(f.severity);
+const sevPill = (f: Finding) => `<span class="pill sev-${sevOf(f)}">${SEVERITY_ICON[sevOf(f)]} ${SEVERITY_LABEL[sevOf(f)]}</span>`;
+const sevCounts = (fs: Finding[]) =>
+  SEVERITIES.map((s) => [s, fs.filter((f) => sevOf(f) === s).length] as const)
+    .filter(([, n]) => n)
+    .map(([s, n]) => `${SEVERITY_ICON[s]} ${n} ${SEVERITY_LABEL[s].toLowerCase()}`)
+    .join(" · ");
 const STATUS: Record<string, string> = { posted: "ok", incomplete: "warn", skipped: "muted", failed: "bad", running: "run" };
 
 function page(title: string, body: string): string {
@@ -39,6 +51,7 @@ a{color:var(--accent)}code{font-size:12px}.muted{color:var(--muted)}
 .ok{color:#2b8a3e}.warn{color:#e67700}.bad{color:#c92a2a}.run{color:var(--accent)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap}.tile{border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:140px}
 .tile .v{font-size:20px;font-variant-numeric:tabular-nums}.tile .k{color:var(--muted);font-size:12px}
+.sev-critical{border-color:#d1242f;color:#d1242f}.sev-major{border-color:#bc4c00;color:#bc4c00}.sev-minor{border-color:#9a6700;color:#9a6700}
 .finding{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.finding p{margin:6px 0;white-space:pre-wrap}
 </style></head><body><header><b>Diffy</b><a href="/">Projects</a><a href="/usage">Usage</a><a href="/skills">Skills</a></header><main>${body}</main></body></html>`;
 }
@@ -84,7 +97,7 @@ async function projectPage(store: Store, projectId: string): Promise<string> {
   return page(
     projectId,
     `<h1>${esc(projectId)}</h1><div class="tiles">${tile("runs", String(runs.length))}${tile("total cost", money(total))}${tile("findings with feedback", String(stats.withSignal))}${tile("useful", stats.withSignal ? pct(stats.usefulRate) : "—")}${layers}</div>
-<h2>Runs</h2><table><tr><th>Started</th><th>PR · commit</th><th>Trigger</th><th>Status</th><th>Mode</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="9" class="muted">No runs yet.</td></tr>`}</table>`,
+<h2>Runs</h2><table><tr><th>Started</th><th>PR · commit</th><th>Trigger</th><th>Status</th><th>Scope</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="9" class="muted">No runs yet.</td></tr>`}</table>`,
   );
 }
 
@@ -104,7 +117,7 @@ async function runPage(store: Store, r: ReviewDetail): Promise<string> {
     const fb = feedback.get(f.id);
     const signal = fb ? `👍 ${fb.thumbsUp} · 👎 ${fb.thumbsDown}${fb.actedOn ? " · <span class=\"ok\">acted on</span>" : ""}${fb.replies.length ? ` · ${fb.replies.length} repl${fb.replies.length > 1 ? "ies" : "y"}` : ""}` : `<span class="muted">not inline</span>`;
     const replies = fb?.replies.map((x) => `<p class="muted">↳ <b>${esc(x.author)}</b>: ${esc(x.body)}</p>`).join("") ?? "";
-    return `<div class="finding">${ICON[f.severity] ?? ""} <b>${esc(f.title)}</b> <span class="pill">${esc(f.layer)}</span>${f.skill ? ` <span class="pill">skill: ${esc(f.skill)}</span>` : ""}${f.unitId ? ` <span class="pill">${esc(f.unitId)}</span>` : ""}
+    return `<div class="finding">${sevPill(f)} <b>${esc(f.title)}</b> <span class="pill">${esc(f.layer)}</span>${f.skill ? ` <span class="pill">skill: ${esc(f.skill)}</span>` : ""}${f.unitId ? ` <span class="pill">${esc(f.unitId)}</span>` : ""}
 <div class="muted"><code>${esc(f.file)}${f.line ? `:${f.line}` : ""}</code> · ${signal}</div><p>${esc(f.body)}</p>${f.evidence.length ? `<div class="muted">evidence: ${f.evidence.map((e) => `<code>${esc(e.file)}:${e.line}</code>`).join(", ")}</div>` : ""}${replies}</div>`;
   };
   const units = meta.plan?.units.length
@@ -121,9 +134,9 @@ async function runPage(store: Store, r: ReviewDetail): Promise<string> {
         ? ` · diff ${ext(`${repoUrl(r.projectId)}/compare/${encodeURIComponent(meta.fromSha)}...${encodeURIComponent(r.headSha)}`, `<code>${esc(meta.fromSha.slice(0, 7))}…${esc(r.headSha.slice(0, 7))}</code>`)}`
         : ""
     } · ${ext(repoUrl(r.projectId), "repository")}</p>
-<div class="tiles">${tile("mode", esc(meta.plan?.mode ?? "—"))}${tile("findings", String(r.findings.length))}${tile("cost", money(r.costUsd))}${tile("time", duration(r))}${tile("trigger", esc(r.trigger))}</div>
+<div class="tiles">${tile("review", esc(reviewModeLabel(meta.plan?.mode, meta.plan?.units.length ?? 0)))}${tile("findings", String(r.findings.length))}${tile("cost", money(r.costUsd))}${tile("time", duration(r))}${tile("trigger", esc(r.trigger))}</div>
 ${r.note ? `<p><b>${esc(r.note)}</b></p>` : ""}${meta.plan ? `<h2>Plan</h2><p>${esc(meta.plan.rationale)}</p>${units}` : ""}
-<h2>Findings</h2>${r.findings.map(finding).join("") || '<p class="muted">No findings.</p>'}
+<h2>Findings</h2>${r.findings.length ? `<p class="muted">${sevCounts(r.findings)}</p>` : ""}${[...r.findings].sort((a, b) => SEVERITIES.indexOf(sevOf(a)) - SEVERITIES.indexOf(sevOf(b))).map(finding).join("") || '<p class="muted">No findings.</p>'}
 ${list("Skills loaded", meta.skillsUsed)}${list("Skill catalog notes", meta.skillNotes)}${list("Dropped by verification", meta.dropped?.map((d) => `${d.title} — ${d.reason}`))}
 ${list("Not reviewed (file cap)", meta.notReviewed)}${list("Not reviewed (ignored, tests, binary, deleted)", meta.ignored)}${list(".diffy.yml problems", meta.configErrors)}
 <h2>Usage</h2>${usage}`,

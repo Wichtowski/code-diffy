@@ -1,7 +1,7 @@
-import { sumUsage, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
+import { reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
 
 export const SUMMARY_MARKER = "<!-- diffy:summary -->";
-const ICON = { risk: "🔴", warning: "🟠", info: "🔵" } as const;
+const sev = (f: Finding) => `${SEVERITY_ICON[f.severity]} ${SEVERITY_LABEL[f.severity]} ·`;
 const MAX_NOTES = 15;
 
 export function findingMarker(id: string): string {
@@ -26,13 +26,13 @@ function evidenceList(f: Finding): string {
 
 export function formatInlineComment(f: Finding): string {
   const guided = f.skill ? `\n\n_Guided by skill: ${f.skill}_` : "";
-  return `${ICON[f.severity]} **${f.title}**\n\n${f.body}${evidenceList(f)}${guided}\n\n${findingMarker(f.id)}`;
+  return `${sev(f)} **${f.title}**\n\n${f.body}${evidenceList(f)}${guided}\n\n${findingMarker(f.id)}`;
 }
 
 function listItem(f: Finding): string {
   const where = f.line ? `\`${f.file}:${f.line}\`` : `\`${f.file}\``;
   const guided = f.skill ? ` _(skill: ${f.skill})_` : "";
-  return `- ${ICON[f.severity]} **${f.title}** — ${where}${guided}\n  ${f.body.replace(/\n/g, "\n  ")}`;
+  return `- ${sev(f)} **${f.title}** — ${where}${guided}\n  ${f.body.replace(/\n/g, "\n  ")}`;
 }
 
 /** The review body. `offDiff` findings could not be anchored to a diff line, so they are listed here in full. */
@@ -51,11 +51,11 @@ export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInB
 
   if (concept.length) {
     out.push("### Questions about the approach");
-    out.push(...concept.map((f) => (inBody.includes(f) ? listItem(f) : `- ${ICON[f.severity]} **${f.title}** — see inline comment on \`${f.file}:${f.line}\``)));
+    out.push(...concept.map((f) => (inBody.includes(f) ? listItem(f) : `- ${sev(f)} **${f.title}** — see inline comment on \`${f.file}:${f.line}\``)));
   }
   if (line.length) {
     out.push("### Line-level");
-    out.push(...line.map((f) => (inBody.includes(f) ? listItem(f) : `- ${ICON[f.severity]} **${f.title}** — inline on \`${f.file}:${f.line}\``)));
+    out.push(...line.map((f) => (inBody.includes(f) ? listItem(f) : `- ${sev(f)} **${f.title}** — inline on \`${f.file}:${f.line}\``)));
   }
   if (!allInBody && offDiff.length) out.push(`_${offDiff.length} finding(s) point outside the diff, so they are listed here instead of inline._`);
   if (outcome.configErrors.length) out.push("### `.diffy.yml` problems", ...outcome.configErrors.map((e) => `- ${e}`));
@@ -63,7 +63,7 @@ export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInB
   const cost = sumUsage(outcome.usage).totalCostUsd;
   const details: string[] = ["<details><summary>How this review ran</summary>", ""];
   if (outcome.plan) {
-    details.push(`**Mode:** ${outcome.plan.mode} — ${outcome.plan.rationale}`);
+    details.push(`**Review:** ${reviewModeLabel(outcome.plan.mode, outcome.plan.units.length)} — ${outcome.plan.rationale}`);
     for (const u of outcome.plan.units) details.push(`- ${u.ok ? "✅" : "❌"} \`${u.id}\` (${u.tier}) ${u.question}${u.skills.length ? ` — skills: ${u.skills.join(", ")}` : ""}${u.error ? ` — ${u.error}` : ""}`);
   }
   if (outcome.skillsUsed.length) details.push("", `**Skills loaded:** ${outcome.skillsUsed.join(", ")}`);

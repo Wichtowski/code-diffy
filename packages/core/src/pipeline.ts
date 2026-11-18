@@ -25,7 +25,7 @@ export type ReviewOutcome = {
   ignored: string[];
   note?: string;
   plan?: {
-    mode: "solo" | "fanout";
+    mode: "single" | "parallel";
     rationale: string;
     units: { id: string; tier: string; question: string; skills: string[]; ok: boolean; error?: string }[];
   };

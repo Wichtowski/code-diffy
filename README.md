@@ -11,6 +11,7 @@ Diffy is an org-wide AI reviewer for pull requests. It is advisory only (never b
   Concept findings must cite evidence from the code; generic advice is dropped.
 - **Orchestrator + parallel workers.** Cheap parallel analysis classifies every group of changed files (change type, risk, blast radius, conventions). A lead model reviews small changes itself, or splits big ones into work units for up to 8 parallel workers, then merges their results. A final verify pass drops weak or duplicate findings.
 - **Skills.** Agents must load review playbooks before submitting: org packs ([superpowers](https://github.com/obra/superpowers), [ecc](https://github.com/affaan-m/ecc) skills and reviewer agents, pinned by commit) plus the repo's own skills from its default branch, merged as "repo conventions" on top of the org baseline.
+- **Five severity levels.** 🔴 critical (breaks prod, security, data loss) · 🟠 major (real bug, fix before merge) · 🟡 minor (probably wrong or off-convention) · 🔵 trivial (fine to ignore) · ⚪ cosmetic (naming, wording, formatting). The verify pass re-rates every finding, because reviewers over-rate.
 - **Tests are out of scope.** Test files (`DEFAULT_TEST_PATHS`: `*.test.*`, `*.spec.*`, `tests/`, `test_*.py`, `*_test.go`, …) are never reviewed or commented on; when functional code is wrong, only the functional code is flagged. Agents may still read tests to understand intent.
 - **Config as code.** Org settings in `diffy.org.yml`; per-repo `.diffy.yml` (read from the default branch only) can only restrict: more ignored paths, fewer findings, cheaper models, lower budget.
 - **Cost control.** Usage and cost recorded per call, per review, per project; monthly budget per project; model per role is configurable.
@@ -25,7 +26,7 @@ GitHub ──webhook──▶ apps/server ──queue──▶ pipeline (package
                      │ trigger + permission   diff → filter → cluster
                      │                        repo brief (cached, from base branch)
                      │                        parallel analysis ─▶ orchestrator plan
-                     │                        solo  | workers ×N (skills enforced) ─▶ synthesis
+                     │                        single reviewer | parallel reviewers ×N (skills enforced) ─▶ merge
                      │                        verify ─▶ post review (COMMENT only)
                      ▼
                   SQLite store ◀── dashboard (apps/dashboard)

@@ -28,5 +28,5 @@ if (outcome === "already_running") {
   console.log("[diffy] a review of this commit is already running");
 } else {
   console.log(`[diffy] ${outcome.status}${outcome.note ? ` — ${outcome.note}` : ""}: ${outcome.findings.length} findings, $${sumUsage(outcome.usage).totalCostUsd.toFixed(2)}, ${Math.round(outcome.durationMs / 1000)}s, plan ${outcome.plan?.mode ?? "-"}`);
-  for (const f of outcome.findings) console.log(`  ${f.severity.padEnd(7)} ${f.layer.padEnd(7)} ${f.file}:${f.line ?? "-"}  ${f.title}`);
+  for (const f of outcome.findings) console.log(`  ${f.severity.padEnd(8)} ${f.layer.padEnd(7)} ${f.file}:${f.line ?? "-"}  ${f.title}`);
 }

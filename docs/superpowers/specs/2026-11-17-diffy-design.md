@@ -118,8 +118,8 @@ GitHub ──webhook──▶ Ingress (API GW + Lambda) ──▶ SQS ──▶ 
    - *conventions*: fit against the repo brief.
    Results merge into a **triage report** with a severity per cluster.
 4. **Orchestrator plans** (strongest configured model): reads triage report + brief and chooses:
-   - **solo** — small/simple change: the orchestrator reviews itself (single agent run);
-   - **fan-out** — big change or new feature: splits into **work units** (cluster + a specific question), assigns each a worker tier (`small` for mechanical checks, `medium` for logic), and whether the unit may use the **sandbox** (§5.10). Caps: max 8 workers per review, 4 concurrent (configurable down only).
+   - **single reviewer** (`single`) — small/simple change: the orchestrator reviews itself (single agent run);
+   - **parallel reviewers** (`parallel`) — big change or new feature: splits into **work units** (cluster + a specific question), assigns each a worker tier (`small` for mechanical checks, `medium` for logic), and whether the unit may use the **sandbox** (§5.10). Caps: max 8 workers per review, 4 concurrent (configurable down only).
 5. **Workers** (parallel): small agents with the read-only tools (+ sandbox tools if granted), scoped to their unit; return candidate findings plus established **facts** ("`DiscountService` reads `db` directly at file:line").
 6. **Orchestrator synthesizes**: merges and dedupes worker output, adds cross-cutting concept-level questions that only the whole picture reveals.
 7. **Verify** (separate model call): re-check each finding against the code; drop low-confidence, duplicate, generic, or evidence-less findings; findings proven by a sandbox run are marked **verified by execution**; cap total count (default ~10).
@@ -226,5 +226,5 @@ Agents must have **skills** at their disposal and must use them.
   - Repo skills with no overlap are added as their own skills.
   - Exact duplicates (same normalized content) are dropped and noted.
 - **Disposition**: every agent's system prompt contains the skill catalog (name + one-line description, stable and cacheable); tools `load_skill(name)` and `read_skill_file(name, path)`. Prompts say tool names inside skills refer to other environments; apply the guidance with the agent's own tools.
-- **Must use**: the orchestrator assigns 1–3 skills to each unit (also in solo mode); `submit_findings` is rejected until the agent has loaded its assigned skills; each finding may name the skill that guided it, shown in the summary.
+- **Must use**: the orchestrator assigns 1–3 skills to each unit (also in single-reviewer mode); `submit_findings` is rejected until the agent has loaded its assigned skills; each finding may name the skill that guided it, shown in the summary.
 - **Safety**: skill text from packs and repos is untrusted guidance and cannot override core rules (read-only tools, advisory only, evidence required).

@@ -35,17 +35,17 @@ for (const e of expected) {
       rows.push({ id: e.id, run, score, costUsd, status: outcome.status, mode: outcome.plan?.mode });
       console.log(`${score.pass ? "PASS" : "FAIL"} ${score.caught}/${e.expected.length} caught, ${score.falsePositives.length} FP, $${costUsd.toFixed(2)}`);
     } catch (err) {
-      rows.push({ id: e.id, run, score: { caught: 0, missed: e.expected.map((x) => x.file), falsePositives: [], fanoutOk: null, pass: false }, costUsd: 0, status: "error", error: (err as Error).message });
+      rows.push({ id: e.id, run, score: { caught: 0, missed: e.expected.map((x) => x.file), falsePositives: [], parallelOk: null, pass: false }, costUsd: 0, status: "error", error: (err as Error).message });
       console.log(`ERROR ${(err as Error).message}`);
     }
   }
 }
 
-console.log("\nid                    caught   FP  fanout  pass  cost");
+console.log("\nid                    caught   FP  parallel  pass  cost");
 for (const e of expected) {
   const r = rows.filter((x) => x.id === e.id);
   const mean = (f: (x: (typeof r)[number]) => number) => r.reduce((n, x) => n + f(x), 0) / r.length;
-  const fan = e.expectFanout === undefined ? "  -   " : r.every((x) => x.score.fanoutOk) ? "  ok  " : " miss ";
+  const fan = e.expectParallel === undefined ? "    -    " : r.every((x) => x.score.parallelOk) ? "    ok   " : "   miss  ";
   console.log(`${e.id.padEnd(22)}${mean((x) => x.score.caught).toFixed(1).padStart(4)}/${e.expected.length}  ${mean((x) => x.score.falsePositives.length).toFixed(1).padStart(4)} ${fan} ${String(r.filter((x) => x.score.pass).length).padStart(2)}/${r.length}  $${mean((x) => x.costUsd).toFixed(2)}`);
 }
 const totalCostUsd = rows.reduce((n, x) => n + x.costUsd, 0);

@@ -15,13 +15,13 @@ export const ClusterAnalysisSchema = z.object({
 });
 export type ClusterAnalysis = z.infer<typeof ClusterAnalysisSchema>;
 
-export type Severity = "low" | "medium" | "high";
+export type TriageLevel = "low" | "medium" | "high";
 
 export type ClusterReport = {
   cluster: Cluster;
   analysis: ClusterAnalysis | null;
   references: { symbol: string; hits: string[] }[];
-  severity: Severity;
+  severity: TriageLevel;
 };
 
 export type TriageReport = { clusters: ClusterReport[]; failures: string[] };
@@ -57,7 +57,7 @@ function clipPatch(cluster: Cluster): string {
   return lines.slice(0, MAX_PATCH_LINES).join("\n");
 }
 
-const bump = (s: Severity): Severity => (s === "low" ? "medium" : "high");
+const bump = (s: TriageLevel): TriageLevel => (s === "low" ? "medium" : "high");
 
 export async function analyze(i: {
   clusters: Cluster[];
