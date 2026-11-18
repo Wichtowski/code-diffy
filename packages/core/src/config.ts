@@ -1,0 +1,219 @@
+import { existsSync, readFileSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parse as parseYaml } from "yaml";
+import { z } from "zod";
+import type { SkillPack } from "./skills.ts";
+import type { PriceTable } from "./usage.ts";
+
+export type ModelRole = "analysis" | "brief" | "orchestrator" | "workerSmall" | "workerMedium" | "verify";
+export const MODEL_ROLES: ModelRole[] = ["analysis", "brief", "orchestrator", "workerSmall", "workerMedium", "verify"];
+
+export type Effort = "low" | "medium" | "high";
+export type RoleModel = { provider: "openai" | "anthropic"; model: string; effort?: Effort };
+
+export type DiffyConfig = {
+  ignore: string[];
+  triggers: { label: string; readyForReview: boolean };
+  maxFindings: number;
+  maxReviewFiles: number;
+  maxWorkers: number;
+  maxConcurrentWorkers: number;
+  maxAgentTurns: { worker: number; lead: number };
+  models: Record<ModelRole, RoleModel>;
+  contextFiles: string[];
+  budgetUsdPerMonth: number;
+  prices: PriceTable;
+  /** Org-only: pinned skill packs (e.g. superpowers, ecc). */
+  skillPacks: SkillPack[];
+  /** Org-only: org skills a repo skill may not extend. */
+  lockedSkills: string[];
+};
+
+export const DEFAULT_IGNORE = [
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/yarn.lock",
+  "**/*.lock",
+  "**/go.sum",
+  "**/dist/**",
+  "**/build/**",
+  "**/vendor/**",
+  "**/node_modules/**",
+  "**/*.min.js",
+  "**/*.min.css",
+  "**/*.map",
+  "**/*.snap",
+  "**/generated/**",
+];
+
+export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
+  const large = env.DIFFY_OPENAI_LARGE_MODEL || "gpt-6-astra";
+  const small = env.DIFFY_OPENAI_SMALL_MODEL || large;
+  return {
+    ignore: [...DEFAULT_IGNORE],
+    triggers: { label: "diffy-review", readyForReview: true },
+    maxFindings: 10,
+    maxReviewFiles: 40,
+    maxWorkers: 8,
+    maxConcurrentWorkers: 4,
+    maxAgentTurns: { worker: 30, lead: 40 },
+    models: {
+      analysis: { provider: "openai", model: small },
+      brief: { provider: "openai", model: large },
+      orchestrator: { provider: "openai", model: large, effort: "high" },
+      workerSmall: { provider: "openai", model: small },
+      workerMedium: { provider: "openai", model: large, effort: "medium" },
+      verify: { provider: "openai", model: large, effort: "medium" },
+    },
+    contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
+    budgetUsdPerMonth: 20,
+    prices: {},
+    skillPacks: [
+      { name: "superpowers", url: "https://github.com/obra/superpowers", commit: "22f0b463e7a5e579904dd6211a520321035526f7", path: "skills" },
+      { name: "ecc", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "skills" },
+      { name: "ecc-agents", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "agents", format: "agents" },
+    ],
+    lockedSkills: [],
+  };
+}
+
+const RoleModelSchema = z
+  .object({
+    provider: z.enum(["openai", "anthropic"]),
+    model: z.string().min(1),
+    effort: z.enum(["low", "medium", "high"]).optional(),
+  })
+  .strict();
+
+const posInt = z.number().int().positive();
+
+const RepoConfigSchema = z
+  .object({
+    ignore: z.array(z.string()),
+    triggers: z.object({ label: z.string().min(1), readyForReview: z.boolean() }).partial().strict(),
+    maxFindings: posInt,
+    maxReviewFiles: posInt,
+    maxWorkers: posInt,
+    maxConcurrentWorkers: posInt,
+    maxAgentTurns: z.object({ worker: posInt, lead: posInt }).partial().strict(),
+    models: z
+      .object(Object.fromEntries(MODEL_ROLES.map((r) => [r, RoleModelSchema])) as Record<ModelRole, typeof RoleModelSchema>)
+      .partial()
+      .strict(),
+    contextFiles: z.array(z.string()),
+    budgetUsdPerMonth: z.number().nonnegative(),
+  })
+  .partial()
+  .strict();
+
+const EFFORT_ORDER: Effort[] = ["low", "medium", "high"];
+
+/** The repo may only lower effort. With no org effort (provider default) the repo may not set one. */
+function capEffort(wanted: Effort | undefined, org: Effort | undefined): Effort | undefined {
+  if (wanted === undefined) return org;
+  if (org === undefined) return undefined;
+  return EFFORT_ORDER.indexOf(wanted) <= EFFORT_ORDER.indexOf(org) ? wanted : org;
+}
+
+/** A downgrade must be priced and no more expensive on input, cached input and output. */
+function isCheaper(prices: PriceTable, wanted: string, current: string): boolean {
+  const w = prices[wanted];
+  const c = prices[current];
+  return !!w && !!c && w.input <= c.input && w.cachedInput <= c.cachedInput && w.output <= c.output;
+}
+
+function union(a: string[], b: string[] | undefined): string[] {
+  return b ? [...new Set([...a, ...b])] : a;
+}
+
+function minOf(a: number, b: number | undefined): number {
+  return b === undefined ? a : Math.min(a, b);
+}
+
+/** Merge a repo's `.diffy.yml` into the org config. The repo can only restrict, never raise. */
+export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { config: DiffyConfig; errors: string[] } {
+  if (repoYaml === null || repoYaml.trim() === "") return { config: org, errors: [] };
+
+  let raw: unknown;
+  try {
+    raw = parseYaml(repoYaml);
+  } catch (e) {
+    return { config: org, errors: [`.diffy.yml is not valid YAML: ${(e as Error).message}`] };
+  }
+  if (raw === null || raw === undefined) return { config: org, errors: [] };
+  const orgOnly = ["prices", "skillPacks", "lockedSkills"].filter((k) => typeof raw === "object" && raw !== null && k in raw);
+  if (orgOnly.length) {
+    return { config: org, errors: [`.diffy.yml cannot set ${orgOnly.join(", ")}; they are set by the org`] };
+  }
+  const parsed = RepoConfigSchema.safeParse(raw);
+  if (!parsed.success) {
+    return { config: org, errors: [`.diffy.yml is invalid: ${z.prettifyError(parsed.error)}`] };
+  }
+  const repo = parsed.data;
+  const errors: string[] = [];
+
+  const models = { ...org.models };
+  for (const role of MODEL_ROLES) {
+    const wanted = repo.models?.[role];
+    if (!wanted) continue;
+    const current = org.models[role];
+    const sameModel = wanted.model === current.model && wanted.provider === current.provider;
+    if (!sameModel && !isCheaper(org.prices, wanted.model, current.model)) {
+      errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
+      continue;
+    }
+    const effort = capEffort(wanted.effort, current.effort);
+    if (wanted.effort !== undefined && effort !== wanted.effort) {
+      errors.push(`models.${role}: effort ${wanted.effort} is above the org's ${current.effort ?? "default"}; using ${effort ?? "default"}`);
+    }
+    models[role] = { provider: wanted.provider, model: wanted.model, ...(effort ? { effort } : {}) };
+  }
+
+  const config: DiffyConfig = {
+    ignore: union(org.ignore, repo.ignore),
+    triggers: { ...org.triggers, ...repo.triggers },
+    maxFindings: minOf(org.maxFindings, repo.maxFindings),
+    maxReviewFiles: minOf(org.maxReviewFiles, repo.maxReviewFiles),
+    maxWorkers: minOf(org.maxWorkers, repo.maxWorkers),
+    maxConcurrentWorkers: minOf(org.maxConcurrentWorkers, repo.maxConcurrentWorkers),
+    maxAgentTurns: {
+      worker: minOf(org.maxAgentTurns.worker, repo.maxAgentTurns?.worker),
+      lead: minOf(org.maxAgentTurns.lead, repo.maxAgentTurns?.lead),
+    },
+    models,
+    contextFiles: union(org.contextFiles, repo.contextFiles),
+    budgetUsdPerMonth: minOf(org.budgetUsdPerMonth, repo.budgetUsdPerMonth),
+    prices: org.prices,
+    skillPacks: org.skillPacks,
+    lockedSkills: org.lockedSkills,
+  };
+  return { config, errors };
+}
+
+/** Repository root of the Diffy monorepo; relative paths in env are resolved against it, never the package cwd. */
+export const DIFFY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
+
+const fromRoot = (p: string) => (isAbsolute(p) ? p : resolve(DIFFY_ROOT, p));
+
+export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string; orgConfigPath: string } {
+  return {
+    dbPath: fromRoot(env.DIFFY_DB_PATH || ".diffy/diffy.db"),
+    workdir: fromRoot(env.DIFFY_WORKDIR || ".diffy/work"),
+    orgConfigPath: fromRoot(env.DIFFY_ORG_CONFIG || "diffy.org.yml"),
+  };
+}
+
+/** Org config = defaults + optional diffy.org.yml (trusted, org-owned: prices, packs, budgets, models, locked skills). */
+export function loadOrgConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
+  const base = defaultConfig(env);
+  const path = diffyPaths(env).orgConfigPath;
+  let config = base;
+  if (existsSync(path)) {
+    const o = (parseYaml(readFileSync(path, "utf8")) ?? {}) as Partial<DiffyConfig>;
+    config = { ...base, ...o, models: { ...base.models, ...(o.models ?? {}) }, triggers: { ...base.triggers, ...(o.triggers ?? {}) } };
+  }
+  const unpriced = [...new Set(MODEL_ROLES.map((r) => config.models[r].model))].filter((m) => !config.prices[m]);
+  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (set prices in diffy.org.yml)`] : [];
+  return { config, warnings };
+}

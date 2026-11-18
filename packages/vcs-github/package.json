@@ -1,0 +1,13 @@
+{
+  "name": "@diffy/vcs-github",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@diffy/core": "workspace:*",
+    "octokit": "^5.0.5"
+  }
+}

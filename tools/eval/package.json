@@ -1,0 +1,8 @@
+{
+  "name": "@diffy/eval",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx --env-file-if-exists=../../.env src/main.ts" },
+  "dependencies": { "@diffy/core": "workspace:*", "@diffy/local-run": "workspace:*", "yaml": "^2.8.0" }
+}

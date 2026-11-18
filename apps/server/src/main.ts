@@ -1,0 +1,91 @@
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { App } from "octokit";
+import SmeeClient from "smee-client";
+import { checkOpenAIModelsForKey, createProviders, diffyPaths, loadOrgConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
+import { createDashboardHandler } from "@diffy/dashboard";
+import { createSqliteStore } from "@diffy/store-sqlite";
+import { createGithubAdapter } from "@diffy/vcs-github";
+import { handleEvent } from "./handler.ts";
+import { JobQueue } from "./queue.ts";
+
+const env = process.env;
+const need = (k: string) => env[k] || (console.error(`[diffy] missing env ${k} (see .env.example and docs/runbook-local.md)`), process.exit(1));
+
+const { config: orgConfig, warnings } = loadOrgConfig(env);
+warnings.forEach((w) => console.warn(`[diffy] ${w}`));
+const paths = diffyPaths(env);
+const providers = createProviders(env, orgConfig.prices);
+for (const role of MODEL_ROLES) {
+  if (!providers[orgConfig.models[role].provider]) {
+    console.error(`[diffy] role ${role} uses ${orgConfig.models[role].provider}, which has no API key set`);
+    process.exit(1);
+  }
+}
+if (providers.openai) {
+  const missing = await checkOpenAIModelsForKey(env.OPENAI_API_KEY!, MODEL_ROLES.filter((r) => orgConfig.models[r].provider === "openai").map((r) => orgConfig.models[r].model));
+  if (missing.length) {
+    console.error(`[diffy] the OpenAI key cannot use: ${missing.join(", ")} — set DIFFY_OPENAI_LARGE_MODEL / DIFFY_OPENAI_SMALL_MODEL`);
+    process.exit(1);
+  }
+  console.log("[diffy] models ok");
+}
+
+const app = new App({ appId: need("GITHUB_APP_ID"), privateKey: readFileSync(need("GITHUB_PRIVATE_KEY_PATH"), "utf8"), webhooks: { secret: need("GITHUB_WEBHOOK_SECRET") } });
+const store = createSqliteStore(paths.dbPath);
+const workdir = paths.workdir;
+const vcsFor = (installationId: number) => createGithubAdapter(app, installationId);
+const seenDeliveries = new Set<string>();
+
+const queue = new JobQueue(2, async (job) => {
+  const result = await runPipeline(job, { vcs: vcsFor(job.installationId), store, providers, orgConfig, workdir });
+  console.log(`[diffy] ${job.projectId}#${job.prNumber}: ${result === "already_running" ? "already running" : `${result.status} (${result.findings.length} findings)`}`);
+});
+
+app.webhooks.onAny(async ({ id, name, payload }) => {
+  const r = await handleEvent({ id, name, payload }, { queue, store, vcsFor, seenDeliveries, orgConfig });
+  if (r !== "ignored") console.log(`[diffy] ${name} → ${r}`);
+});
+app.webhooks.onError((e) => console.error(`[diffy] webhook error: ${e.message}`));
+
+const dashboard = createDashboardHandler({ store, config: orgConfig, workdir });
+const port = Number(env.PORT ?? 3000);
+
+createServer((req, res) => void handleHttp(req, res).catch((e) => {
+  console.error(`[diffy] http error: ${(e as Error).message}`);
+  if (!res.headersSent) res.writeHead(500).end();
+})).listen(port, env.HOST ?? "127.0.0.1", () => console.log(`[diffy] listening on 127.0.0.1:${port} — dashboard at http://localhost:${port}/`));
+
+async function handleHttp(req: import("node:http").IncomingMessage, res: import("node:http").ServerResponse) {
+  if (req.method === "POST" && req.url === "/webhooks") {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    try {
+      await app.webhooks.verifyAndReceive({
+        id: String(req.headers["x-github-delivery"] ?? ""),
+        name: String(req.headers["x-github-event"] ?? "") as any,
+        signature: String(req.headers["x-hub-signature-256"] ?? ""),
+        payload: Buffer.concat(chunks).toString("utf8"),
+      });
+      res.writeHead(202).end();
+    } catch (e) {
+      res.writeHead((e as { status?: number }).status ?? 400).end();
+    }
+    return;
+  }
+  if (req.method === "GET" && req.url === "/healthz") return void res.writeHead(200).end(JSON.stringify(queue.size));
+  if (!(await dashboard(req, res))) res.writeHead(404).end();
+}
+
+if (env.SMEE_URL) {
+  await new SmeeClient({ source: env.SMEE_URL, target: `http://localhost:${port}/webhooks`, logger: console }).start();
+}
+
+const FEEDBACK_EVERY_MS = 15 * 60 * 1000;
+setInterval(() => {
+  void (async () => {
+    for (const p of await store.listProjects()) {
+      if (p.installationId) await syncFeedback(p.id, { store, vcs: vcsFor(p.installationId) }).catch((e) => console.warn(`[diffy] feedback sync ${p.id}: ${(e as Error).message}`));
+    }
+  })().catch((e) => console.warn(`[diffy] feedback sync failed: ${(e as Error).message}`));
+}, FEEDBACK_EVERY_MS).unref();
