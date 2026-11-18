@@ -41,6 +41,9 @@ importers:
       '@diffy/vcs-github':
         specifier: workspace:*
         version: link:../../packages/vcs-github
+      '@octokit/webhooks':
+        specifier: ^14.2.0
+        version: 14.2.0
       octokit:
         specifier: ^5.0.5
         version: 5.0.5

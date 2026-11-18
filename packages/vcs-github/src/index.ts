@@ -1,4 +1,4 @@
-import type { App, Octokit } from "octokit";
+import { Octokit, type App } from "octokit";
 import type { DiffFile, PullRequestInfo, ReviewOutcome, VcsAdapter } from "@diffy/core";
 import { findingMarker, formatInlineComment, formatSummary, splitByCommentable } from "./format.ts";
 
@@ -12,10 +12,21 @@ function split(projectId: string): { owner: string; repo: string } {
 
 const WRITE_PERMISSIONS = new Set(["admin", "maintain", "write"]);
 
+/** GitHub App mode (org rollout): one installation token per installation. */
 export function createGithubAdapter(app: App, installationId: number): VcsAdapter {
   // The App created by the server uses octokit's full Octokit (REST + paginate plugins).
   let client: Octokit | null = null;
   const octokit = async (): Promise<Octokit> => (client ??= (await app.getInstallationOctokit(installationId)) as unknown as Octokit);
+  return adapterFor(octokit, async () => ((await (await octokit()).auth({ type: "installation" })) as { token: string }).token);
+}
+
+/** Personal-token mode (demo without an org-approved App): acts as the token's user. */
+export function createGithubTokenAdapter(token: string): VcsAdapter {
+  const client = new Octokit({ auth: token });
+  return adapterFor(async () => client, async () => token);
+}
+
+function adapterFor(octokit: () => Promise<Octokit>, token: () => Promise<string>): VcsAdapter {
 
   return {
     async getPullRequest(projectId, prNumber): Promise<PullRequestInfo> {
@@ -33,8 +44,7 @@ export function createGithubAdapter(app: App, installationId: number): VcsAdapte
     },
 
     async cloneUrl(projectId) {
-      const { token } = (await (await octokit()).auth({ type: "installation" })) as { token: string };
-      return `https://x-access-token:${token}@github.com/${projectId}.git`;
+      return `https://x-access-token:${await token()}@github.com/${projectId}.git`;
     },
 
     async hasWriteAccess(projectId, user) {

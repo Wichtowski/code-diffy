@@ -10,7 +10,8 @@ export async function handleEvent(
   deps: { queue: JobQueue; store: Store; vcsFor(installationId: number): VcsAdapter; seenDeliveries: Set<string>; orgConfig: DiffyConfig },
 ): Promise<HandleResult> {
   const { payload } = evt;
-  const installationId: number | undefined = payload?.installation?.id;
+  // Repo webhooks (personal-token mode) carry no installation; 0 means "the token adapter".
+  const installationId: number = payload?.installation?.id ?? 0;
 
   if (evt.name === "installation" || evt.name === "installation_repositories") {
     const repos: { full_name: string }[] = evt.name === "installation" ? (payload.repositories ?? []) : (payload.repositories_added ?? []);
@@ -26,7 +27,7 @@ export async function handleEvent(
   if (deps.seenDeliveries.size > MAX_SEEN) deps.seenDeliveries.delete(deps.seenDeliveries.values().next().value!);
 
   const projectId: string | undefined = payload?.repository?.full_name;
-  if (!projectId || !installationId) return "ignored";
+  if (!projectId) return "ignored";
 
   const decision = resolveTrigger(evt.name, payload, deps.orgConfig.triggers);
   if (decision.kind === "ignore") return "ignored";

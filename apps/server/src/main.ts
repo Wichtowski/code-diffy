@@ -1,11 +1,13 @@
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { execFileSync } from "node:child_process";
+import { Webhooks } from "@octokit/webhooks";
 import { App } from "octokit";
 import SmeeClient from "smee-client";
 import { checkOpenAIModelsForKey, createProviders, diffyPaths, loadOrgConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
 import { createDashboardHandler } from "@diffy/dashboard";
 import { createSqliteStore } from "@diffy/store-sqlite";
-import { createGithubAdapter } from "@diffy/vcs-github";
+import { createGithubAdapter, createGithubTokenAdapter } from "@diffy/vcs-github";
 import { handleEvent } from "./handler.ts";
 import { JobQueue } from "./queue.ts";
 
@@ -31,10 +33,18 @@ if (providers.openai) {
   console.log("[diffy] models ok");
 }
 
-const app = new App({ appId: need("GITHUB_APP_ID"), privateKey: readFileSync(need("GITHUB_PRIVATE_KEY_PATH"), "utf8"), webhooks: { secret: need("GITHUB_WEBHOOK_SECRET") } });
+// Two GitHub modes: a GitHub App (org rollout) or a personal token + repo webhook (demo without an org-approved App).
+const appMode = !!env.GITHUB_APP_ID;
+const app = appMode
+  ? new App({ appId: need("GITHUB_APP_ID"), privateKey: readFileSync(need("GITHUB_PRIVATE_KEY_PATH"), "utf8"), webhooks: { secret: need("GITHUB_WEBHOOK_SECRET") } })
+  : null;
+const personalToken = appMode ? "" : env.GITHUB_TOKEN || execFileSync("gh", ["auth", "token"], { encoding: "utf8" }).trim();
+const webhooks = app ? app.webhooks : new Webhooks({ secret: need("GITHUB_WEBHOOK_SECRET") });
+console.log(`[diffy] GitHub mode: ${appMode ? "GitHub App" : "personal token (gh auth)"}`);
 const store = createSqliteStore(paths.dbPath);
 const workdir = paths.workdir;
-const vcsFor = (installationId: number) => createGithubAdapter(app, installationId);
+const tokenAdapter = personalToken ? createGithubTokenAdapter(personalToken) : null;
+const vcsFor = (installationId: number) => (app && installationId ? createGithubAdapter(app, installationId) : tokenAdapter!);
 const seenDeliveries = new Set<string>();
 
 const queue = new JobQueue(2, async (job) => {
@@ -42,11 +52,11 @@ const queue = new JobQueue(2, async (job) => {
   console.log(`[diffy] ${job.projectId}#${job.prNumber}: ${result === "already_running" ? "already running" : `${result.status} (${result.findings.length} findings)`}`);
 });
 
-app.webhooks.onAny(async ({ id, name, payload }) => {
+webhooks.onAny(async ({ id, name, payload }) => {
   const r = await handleEvent({ id, name, payload }, { queue, store, vcsFor, seenDeliveries, orgConfig });
   if (r !== "ignored") console.log(`[diffy] ${name} → ${r}`);
 });
-app.webhooks.onError((e) => console.error(`[diffy] webhook error: ${e.message}`));
+webhooks.onError((e) => console.error(`[diffy] webhook error: ${e.message}`));
 
 const dashboard = createDashboardHandler({ store, config: orgConfig, workdir });
 const port = Number(env.PORT ?? 3000);
@@ -61,7 +71,7 @@ async function handleHttp(req: import("node:http").IncomingMessage, res: import(
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     try {
-      await app.webhooks.verifyAndReceive({
+      await webhooks.verifyAndReceive({
         id: String(req.headers["x-github-delivery"] ?? ""),
         name: String(req.headers["x-github-event"] ?? "") as any,
         signature: String(req.headers["x-hub-signature-256"] ?? ""),
@@ -85,7 +95,7 @@ const FEEDBACK_EVERY_MS = 15 * 60 * 1000;
 setInterval(() => {
   void (async () => {
     for (const p of await store.listProjects()) {
-      if (p.installationId) await syncFeedback(p.id, { store, vcs: vcsFor(p.installationId) }).catch((e) => console.warn(`[diffy] feedback sync ${p.id}: ${(e as Error).message}`));
+      if (p.installationId || tokenAdapter) await syncFeedback(p.id, { store, vcs: vcsFor(p.installationId) }).catch((e) => console.warn(`[diffy] feedback sync ${p.id}: ${(e as Error).message}`));
     }
   })().catch((e) => console.warn(`[diffy] feedback sync failed: ${(e as Error).message}`));
 }, FEEDBACK_EVERY_MS).unref();
