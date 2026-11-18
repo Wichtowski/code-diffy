@@ -9,3 +9,6 @@ prices:
   claude-sonnet-5-5: { input: 2.00, cachedInput: 0.10, output: 10.00 }
   claude-haiku-5-5: { input: 0.10, cachedInput: 0.01, output: 0.50 }
 lockedSkills: []
+# Tests are never reviewed or commented on (defaults in packages/core/src/config.ts DEFAULT_TEST_PATHS).
+# Uncomment to replace the list; repos can add more globs in .diffy.yml but never remove them.
+# testPaths: ["**/*.test.*", "**/*.spec.*", "**/tests/**"]

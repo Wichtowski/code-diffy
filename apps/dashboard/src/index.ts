@@ -43,6 +43,13 @@ a{color:var(--accent)}code{font-size:12px}.muted{color:var(--muted)}
 </style></head><body><header><b>Diffy</b><a href="/">Projects</a><a href="/usage">Usage</a><a href="/skills">Skills</a></header><main>${body}</main></body></html>`;
 }
 
+// Links into the code host. Projects are GitHub "owner/repo" today; other hosts plug in here.
+const repoUrl = (projectId: string) => `https://github.com/${projectId.split("/").map(encodeURIComponent).join("/")}`;
+const prUrl = (projectId: string, pr: number) => `${repoUrl(projectId)}/pull/${pr}`;
+const commitUrl = (projectId: string, pr: number, sha: string) => `${prUrl(projectId, pr)}/commits/${encodeURIComponent(sha)}`;
+const ext = (href: string, label: string) => `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>`;
+const shaLink = (projectId: string, pr: number, sha: string) => ext(commitUrl(projectId, pr, sha), `<code>${esc(sha.slice(0, 7))}</code>`);
+
 const tile = (k: string, v: string) => `<div class="tile"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`;
 const status = (s: string) => `<span class="pill ${STATUS[s] ?? ""}">${esc(s)}</span>`;
 const duration = (r: ReviewSummary) => (r.finishedAt ? `${Math.round((Date.parse(r.finishedAt) - Date.parse(r.startedAt)) / 1000)}s` : "—");
@@ -69,7 +76,7 @@ async function projectPage(store: Store, projectId: string): Promise<string> {
   const total = runs.reduce((n, r) => n + r.costUsd, 0);
   const rows = runs
     .map(
-      (r) => `<tr><td><a href="/r/${esc(r.id)}">${when(r.startedAt)}</a></td><td>#${r.prNumber} <code>${esc(r.headSha.slice(0, 7))}</code></td><td>${esc(r.trigger)}</td>
+      (r) => `<tr><td><a href="/r/${esc(r.id)}">${when(r.startedAt)}</a></td><td>${ext(prUrl(projectId, r.prNumber), `#${r.prNumber}`)} ${shaLink(projectId, r.prNumber, r.headSha)}</td><td>${esc(r.trigger)}</td>
 <td>${status(r.status)}</td><td>${esc(r.mode ?? "—")}</td><td class="n">${r.findingsCount}</td><td class="n">${money(r.costUsd)}</td><td class="n">${duration(r)}</td><td class="muted">${esc(r.note ?? "")}</td></tr>`,
     )
     .join("");
@@ -77,7 +84,7 @@ async function projectPage(store: Store, projectId: string): Promise<string> {
   return page(
     projectId,
     `<h1>${esc(projectId)}</h1><div class="tiles">${tile("runs", String(runs.length))}${tile("total cost", money(total))}${tile("findings with feedback", String(stats.withSignal))}${tile("useful", stats.withSignal ? pct(stats.usefulRate) : "—")}${layers}</div>
-<h2>Runs</h2><table><tr><th>Started</th><th>PR</th><th>Trigger</th><th>Status</th><th>Mode</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="9" class="muted">No runs yet.</td></tr>`}</table>`,
+<h2>Runs</h2><table><tr><th>Started</th><th>PR · commit</th><th>Trigger</th><th>Status</th><th>Mode</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="9" class="muted">No runs yet.</td></tr>`}</table>`,
   );
 }
 
@@ -108,13 +115,18 @@ async function runPage(store: Store, r: ReviewDetail): Promise<string> {
   const list = (title: string, items?: string[]) => (items?.length ? `<h2>${esc(title)}</h2><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
   return page(
     `Run ${r.id.slice(0, 8)}`,
-    `<h1><a href="/p/${esc(r.projectId)}">${esc(r.projectId)}</a> · PR #${r.prNumber} ${status(r.status)}</h1>
+    `<h1><a href="/p/${esc(r.projectId)}">${esc(r.projectId)}</a> · ${ext(prUrl(r.projectId, r.prNumber), `PR #${r.prNumber}`)} ${status(r.status)}</h1>
+<p>Reviewed commit ${ext(commitUrl(r.projectId, r.prNumber, r.headSha), `<code>${esc(r.headSha)}</code>`)}${
+      meta.fromSha
+        ? ` · diff ${ext(`${repoUrl(r.projectId)}/compare/${encodeURIComponent(meta.fromSha)}...${encodeURIComponent(r.headSha)}`, `<code>${esc(meta.fromSha.slice(0, 7))}…${esc(r.headSha.slice(0, 7))}</code>`)}`
+        : ""
+    } · ${ext(repoUrl(r.projectId), "repository")}</p>
 <div class="tiles">${tile("mode", esc(meta.plan?.mode ?? "—"))}${tile("findings", String(r.findings.length))}${tile("cost", money(r.costUsd))}${tile("time", duration(r))}${tile("trigger", esc(r.trigger))}</div>
 ${r.note ? `<p><b>${esc(r.note)}</b></p>` : ""}${meta.plan ? `<h2>Plan</h2><p>${esc(meta.plan.rationale)}</p>${units}` : ""}
 <h2>Findings</h2>${r.findings.map(finding).join("") || '<p class="muted">No findings.</p>'}
 ${list("Skills loaded", meta.skillsUsed)}${list("Skill catalog notes", meta.skillNotes)}${list("Dropped by verification", meta.dropped?.map((d) => `${d.title} — ${d.reason}`))}
-${list("Not reviewed (file cap)", meta.notReviewed)}${list("Ignored", meta.ignored)}${list(".diffy.yml problems", meta.configErrors)}
-<h2>Usage</h2>${usage}<p class="muted">head <code>${esc(r.headSha)}</code>${meta.fromSha ? ` · from <code>${esc(meta.fromSha)}</code>` : ""}</p>`,
+${list("Not reviewed (file cap)", meta.notReviewed)}${list("Not reviewed (ignored, tests, binary, deleted)", meta.ignored)}${list(".diffy.yml problems", meta.configErrors)}
+<h2>Usage</h2>${usage}`,
   );
 }
 

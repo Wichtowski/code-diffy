@@ -35,6 +35,11 @@ export type ReviewOutcome = {
   usage: Usage[];
   configErrors: string[];
   durationMs: number;
+  /** Exact commits this review covered. */
+  headSha?: string;
+  fromSha?: string;
+  /** This run on the Diffy platform, when DIFFY_PUBLIC_URL is set. */
+  runUrl?: string;
 };
 
 export type ReviewJob = { projectId: string; installationId: number; prNumber: number; mode: "delta" | "full"; trigger: string };
@@ -89,7 +94,7 @@ export async function reviewWorkspace(i: {
   }
 
   const diffFiles = parseUnifiedDiff(await i.ws.diff(i.fromSha, i.headSha));
-  const { reviewable, ignored } = filterReviewable(diffFiles, config.ignore);
+  const { reviewable, ignored } = filterReviewable(diffFiles, config.ignore, config.testPaths);
   const { kept, notReviewed } = capFiles(reviewable, config.maxReviewFiles);
   const ignoredPaths = ignored.map((x) => `${x.path} (${x.reason})`);
   if (kept.length === 0) {
@@ -110,6 +115,8 @@ export async function reviewWorkspace(i: {
   usage.push(...review.usage);
   const plan = { mode: review.plan.mode, rationale: review.plan.rationale, units: review.unitResults };
   const base = {
+    headSha: i.headSha,
+    fromSha: i.fromSha,
     notReviewed,
     ignored: ignoredPaths,
     plan,
@@ -123,8 +130,8 @@ export async function reviewWorkspace(i: {
     return { outcome: { ...emptyOutcome("incomplete", `Review incomplete: ${reason}`), ...base, usage, durationMs: Date.now() - started }, diffFiles };
   }
 
-  // Never comment on ignored files (lockfiles, generated code), even if an agent looked at them.
-  const isIgnored = (p: string) => config.ignore.some((g) => minimatch(p, g, { dot: true }));
+  // Never comment on ignored files (lockfiles, generated code) or tests, even if an agent looked at them.
+  const isIgnored = (p: string) => [...config.ignore, ...config.testPaths].some((g) => minimatch(p, g, { dot: true }));
   const ignoredSet = new Set(ignored.map((x) => x.path));
   const candidates = review.submission.findings.filter((f) => !ignoredSet.has(f.file) && !isIgnored(f.file));
   const verified = await verifyFindings({ candidates, tools: repoTools, config, providers: i.providers });
@@ -146,7 +153,7 @@ export async function reviewWorkspace(i: {
 /** Full server flow for one triggered review. */
 export async function runPipeline(
   job: ReviewJob,
-  deps: { vcs: VcsAdapter; store: Store; providers: Providers; orgConfig: DiffyConfig; workdir: string },
+  deps: { vcs: VcsAdapter; store: Store; providers: Providers; orgConfig: DiffyConfig; workdir: string; publicUrl?: string },
 ): Promise<ReviewOutcome | "already_running"> {
   const pr = await deps.vcs.getPullRequest(job.projectId, job.prNumber);
   const started = await deps.store.startReview({ projectId: job.projectId, prNumber: job.prNumber, headSha: pr.headSha, trigger: job.trigger });
@@ -187,6 +194,7 @@ export async function runPipeline(
     // Record spend before posting, so a GitHub failure never hides billed tokens.
     await deps.store.recordUsage(started.reviewId, outcome.usage);
     usageRecorded = true;
+    if (deps.publicUrl) outcome.runUrl = `${deps.publicUrl.replace(/\/+$/, "")}/r/${started.reviewId}`;
     const links = await deps.vcs.postReview(job.projectId, job.prNumber, pr.headSha, outcome, diffFiles);
     for (const l of links) await deps.store.linkComment(started.reviewId, l.findingId, l.commentId);
     const { usage: _u, findings, ...meta } = outcome;

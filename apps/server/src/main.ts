@@ -49,7 +49,7 @@ const vcsFor = (installationId: number) => (app && installationId ? createGithub
 const seenDeliveries = new Set<string>();
 
 const queue = new JobQueue(2, async (job) => {
-  const result = await runPipeline(job, { vcs: vcsFor(job.installationId), store, providers, orgConfig, workdir });
+  const result = await runPipeline(job, { vcs: vcsFor(job.installationId), store, providers, orgConfig, workdir, publicUrl: process.env.DIFFY_PUBLIC_URL });
   console.log(`[diffy] ${job.projectId}#${job.prNumber}: ${result === "already_running" ? "already running" : `${result.status} (${result.findings.length} findings)`}`);
 });
 

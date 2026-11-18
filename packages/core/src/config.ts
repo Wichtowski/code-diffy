@@ -14,6 +14,8 @@ export type RoleModel = { provider: "openai" | "anthropic"; model: string; effor
 
 export type DiffyConfig = {
   ignore: string[];
+  /** Test files: never reviewed and never commented on. Agents may still read them for context. */
+  testPaths: string[];
   triggers: { label: string; readyForReview: boolean };
   maxFindings: number;
   maxReviewFiles: number;
@@ -47,6 +49,25 @@ export const DEFAULT_IGNORE = [
   "**/generated/**",
 ];
 
+/** Unit/integration test files across common ecosystems. */
+export const DEFAULT_TEST_PATHS = [
+  "**/*.test.*",
+  "**/*.spec.*",
+  "**/__tests__/**",
+  "**/__mocks__/**",
+  "**/test/**",
+  "**/tests/**",
+  "**/test_*.py",
+  "**/*_test.py",
+  "**/conftest.py",
+  "**/*_test.go",
+  "**/*Test.java",
+  "**/*Tests.java",
+  "**/*Test.kt",
+  "**/*Tests.cs",
+  "**/*_spec.rb",
+];
+
 export type Tier = "small" | "medium" | "large";
 
 /** Default model ids per provider and tier; override with DIFFY_MODEL_SMALL / _MEDIUM / _LARGE. */
@@ -70,6 +91,7 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
   const large = env.DIFFY_MODEL_LARGE || env.DIFFY_OPENAI_LARGE_MODEL || d.large;
   return {
     ignore: [...DEFAULT_IGNORE],
+    testPaths: [...DEFAULT_TEST_PATHS],
     triggers: { label: "diffy-review", readyForReview: true },
     maxFindings: 10,
     maxReviewFiles: 40,
@@ -110,6 +132,7 @@ const posInt = z.number().int().positive();
 const RepoConfigSchema = z
   .object({
     ignore: z.array(z.string()),
+    testPaths: z.array(z.string()),
     triggers: z.object({ label: z.string().min(1), readyForReview: z.boolean() }).partial().strict(),
     maxFindings: posInt,
     maxReviewFiles: posInt,
@@ -191,6 +214,7 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
 
   const config: DiffyConfig = {
     ignore: union(org.ignore, repo.ignore),
+    testPaths: union(org.testPaths, repo.testPaths),
     triggers: { ...org.triggers, ...repo.triggers },
     maxFindings: minOf(org.maxFindings, repo.maxFindings),
     maxReviewFiles: minOf(org.maxReviewFiles, repo.maxReviewFiles),

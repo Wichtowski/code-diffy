@@ -38,6 +38,9 @@ function listItem(f: Finding): string {
 /** The review body. `offDiff` findings could not be anchored to a diff line, so they are listed here in full. */
 export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInBody = false): string {
   const out: string[] = [SUMMARY_MARKER, "## Diffy review"];
+  const at = outcome.headSha ? `Reviewed at \`${outcome.headSha.slice(0, 7)}\`` : "";
+  const link = outcome.runUrl ? `[Open this run in Diffy](${outcome.runUrl})` : "";
+  if (at || link) out.push(`_${[at, link].filter(Boolean).join(" · ")}_`);
   if (outcome.status !== "posted" && outcome.note) out.push(`**${outcome.note}**`);
   else if (outcome.note) out.push(`_${outcome.note}_`);
 

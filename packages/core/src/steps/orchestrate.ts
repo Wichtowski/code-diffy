@@ -44,7 +44,8 @@ const REVIEW_RULES = `Rules for every review agent:
 - Report two layers of findings. "line": concrete bugs and risks on changed lines (file + line). "concept": questions about how the change fits this codebase — layering, duplicated helpers, broken conventions or decisions, wrong abstraction.
 - Every concept finding must cite evidence you found with your tools (file + line of the convention, sibling code or ADR). No evidence, no finding.
 - Phrase concept findings as questions: "Is X intentional, given Y at file:line?"
-- No generic advice ("consider adding tests", "add error handling") unless you can point to the exact gap.
+- No generic advice ("add error handling") unless you can point to the exact gap.
+- Test files are out of scope. Never report a finding on a test file, never ask for new or changed tests, and when functional code is wrong report it on the functional code only — not on the tests that cover it or fail to catch it. You may read tests to understand intended behaviour.
 - Severity: "risk" = likely bug, security or data problem; "warning" = probably wrong or against conventions; "info" = worth knowing.
 - Record verified facts you established (e.g. "DiscountService reads db directly at src/services/discounts.ts:12") in "facts".
 - Set "skill" on a finding to the name of the skill that guided it, when one did.

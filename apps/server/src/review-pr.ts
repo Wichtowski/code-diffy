@@ -22,7 +22,7 @@ await store.upsertProject({ id: projectId, installationId: 0 });
 console.log(`[diffy] reviewing ${projectId}#${num} …`);
 const outcome = await runPipeline(
   { projectId, installationId: 0, prNumber: Number(num), mode: args.includes("--delta") ? "delta" : "full", trigger: "manual" },
-  { vcs, store, providers: createProviders(process.env, orgConfig.prices), orgConfig, workdir: paths.workdir },
+  { vcs, store, providers: createProviders(process.env, orgConfig.prices), orgConfig, workdir: paths.workdir, publicUrl: process.env.DIFFY_PUBLIC_URL },
 );
 if (outcome === "already_running") {
   console.log("[diffy] a review of this commit is already running");

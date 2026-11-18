@@ -93,14 +93,17 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
 export function filterReviewable(
   files: DiffFile[],
   ignore: string[],
-): { reviewable: DiffFile[]; ignored: { path: string; reason: "ignored" | "binary" | "deleted" }[] } {
+  testPaths: string[] = [],
+): { reviewable: DiffFile[]; ignored: { path: string; reason: "ignored" | "binary" | "deleted" | "test" }[] } {
   const isIgnored = (p: string) => ignore.some((g) => minimatch(p, g, { dot: true }));
+  const isTest = (p: string) => testPaths.some((g) => minimatch(p, g, { dot: true }));
   const reviewable: DiffFile[] = [];
-  const ignored: { path: string; reason: "ignored" | "binary" | "deleted" }[] = [];
+  const ignored: { path: string; reason: "ignored" | "binary" | "deleted" | "test" }[] = [];
   for (const f of files) {
     if (f.binary) ignored.push({ path: f.path, reason: "binary" });
     else if (f.status === "deleted") ignored.push({ path: f.path, reason: "deleted" });
     else if (isIgnored(f.path)) ignored.push({ path: f.path, reason: "ignored" });
+    else if (isTest(f.path)) ignored.push({ path: f.path, reason: "test" });
     else reviewable.push(f);
   }
   return { reviewable, ignored };
