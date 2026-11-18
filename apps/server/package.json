@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx --env-file-if-exists=../../.env src/main.ts"
+    "dev": "tsx --env-file-if-exists=../../.env src/main.ts",
+    "review-pr": "tsx --env-file-if-exists=../../.env src/review-pr.ts"
   },
   "dependencies": {
     "@diffy/core": "workspace:*",
