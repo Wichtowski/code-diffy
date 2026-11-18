@@ -11,7 +11,8 @@
     "local-run": "pnpm -F @diffy/local-run start",
     "dashboard": "pnpm -F @diffy/dashboard dev",
     "server": "pnpm -F @diffy/server dev",
-    "eval": "pnpm -F @diffy/eval start"
+    "eval": "pnpm -F @diffy/eval start",
+    "showcase": "pnpm -F @diffy/showcase start"
   },
   "devDependencies": {
     "typescript": "^5.6.0",
