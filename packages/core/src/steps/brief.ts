@@ -1,4 +1,4 @@
-import picomatch from "picomatch";
+import { minimatch } from "minimatch";
 import { z } from "zod";
 import type { DiffyConfig } from "../config.ts";
 import { ModelError, providerFor, untrusted, type Providers } from "../model/provider.ts";
@@ -31,7 +31,7 @@ export async function getOrCreateBrief(i: {
   if (cached !== null) return { brief: cached, usage: null };
 
   const paths = await i.ws.lsFiles(i.baseSha);
-  const isContext = picomatch(i.config.contextFiles, { dot: true });
+  const isContext = (p: string) => i.config.contextFiles.some((g) => minimatch(p, g, { dot: true }));
   let total = 0;
   const docs: string[] = [];
   for (const p of paths.filter((x) => isContext(x)).sort()) {

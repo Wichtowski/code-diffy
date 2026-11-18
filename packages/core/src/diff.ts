@@ -1,4 +1,4 @@
-import picomatch from "picomatch";
+import { minimatch } from "minimatch";
 
 export type DiffFile = {
   path: string;
@@ -94,7 +94,7 @@ export function filterReviewable(
   files: DiffFile[],
   ignore: string[],
 ): { reviewable: DiffFile[]; ignored: { path: string; reason: "ignored" | "binary" | "deleted" }[] } {
-  const isIgnored = picomatch(ignore, { dot: true });
+  const isIgnored = (p: string) => ignore.some((g) => minimatch(p, g, { dot: true }));
   const reviewable: DiffFile[] = [];
   const ignored: { path: string; reason: "ignored" | "binary" | "deleted" }[] = [];
   for (const f of files) {

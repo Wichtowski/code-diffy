@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import picomatch from "picomatch";
+import { minimatch } from "minimatch";
 import { join } from "node:path";
 import { clusterFiles } from "./cluster.ts";
 import { resolveConfig, type DiffyConfig } from "./config.ts";
@@ -124,7 +124,7 @@ export async function reviewWorkspace(i: {
   }
 
   // Never comment on ignored files (lockfiles, generated code), even if an agent looked at them.
-  const isIgnored = picomatch(config.ignore, { dot: true });
+  const isIgnored = (p: string) => config.ignore.some((g) => minimatch(p, g, { dot: true }));
   const ignoredSet = new Set(ignored.map((x) => x.path));
   const candidates = review.submission.findings.filter((f) => !ignoredSet.has(f.file) && !isIgnored(f.file));
   const verified = await verifyFindings({ candidates, tools: repoTools, config, providers: i.providers });
