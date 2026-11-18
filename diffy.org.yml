@@ -1,0 +1,11 @@
+# Org-owned Diffy settings (trusted). Prices: USD per 1M tokens, OpenAI Standard tier, checked 2026-11-18
+# (https://developers.openai.com/api/docs/pricing). Long-context (>272K input) and cache-write surcharges not modelled.
+budgetUsdPerMonth: 20
+prices:
+  gpt-6.2-astra: { input: 8.00, cachedInput: 0.40, output: 40.00 }
+  gpt-6.2-sol: { input: 2.00, cachedInput: 0.10, output: 10.00 }
+  gpt-6-luna: { input: 0.10, cachedInput: 0.01, output: 0.50 }
+  claude-opus-5-5: { input: 4.00, cachedInput: 0.20, output: 20.00 }
+  claude-sonnet-5-5: { input: 2.00, cachedInput: 0.10, output: 10.00 }
+  claude-haiku-5-5: { input: 0.10, cachedInput: 0.01, output: 0.50 }
+lockedSkills: []
