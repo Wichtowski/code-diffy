@@ -18,7 +18,7 @@ GitHub → Settings → Developer settings → GitHub Apps → **New GitHub App*
 cp .env.example .env
 ```
 
-Fill in `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET`, `SMEE_URL`, `OPENAI_API_KEY`, and the models your key can use: `DIFFY_OPENAI_LARGE_MODEL` (orchestrator, workers on hard units, brief, verify) and `DIFFY_OPENAI_SMALL_MODEL` (parallel analysis, small workers).
+Fill in `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET`, `SMEE_URL`, `OPENAI_API_KEY`, and the model tiers: `DIFFY_PROVIDER` (openai or anthropic) and `DIFFY_MODEL_SMALL` / `_MEDIUM` / `_LARGE` (e.g. luna-6 / sol 6.2 / astra 6.2, or Haiku / Sonnet / Opus 5.5). If an id is wrong, the server prints the luna/sol/astra ids your key can use.
 
 Optional `diffy.org.yml` in the repo root (org-owned settings):
 

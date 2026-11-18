@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { Webhooks } from "@octokit/webhooks";
 import { App } from "octokit";
 import SmeeClient from "smee-client";
-import { checkOpenAIModelsForKey, createProviders, diffyPaths, loadOrgConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
+import { checkOpenAIModelsForKey, suggestOpenAIModels, createProviders, diffyPaths, loadOrgConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
 import { createDashboardHandler } from "@diffy/dashboard";
 import { createSqliteStore } from "@diffy/store-sqlite";
 import { createGithubAdapter, createGithubTokenAdapter } from "@diffy/vcs-github";
@@ -27,7 +27,8 @@ for (const role of MODEL_ROLES) {
 if (providers.openai) {
   const missing = await checkOpenAIModelsForKey(env.OPENAI_API_KEY!, MODEL_ROLES.filter((r) => orgConfig.models[r].provider === "openai").map((r) => orgConfig.models[r].model));
   if (missing.length) {
-    console.error(`[diffy] the OpenAI key cannot use: ${missing.join(", ")} — set DIFFY_OPENAI_LARGE_MODEL / DIFFY_OPENAI_SMALL_MODEL`);
+    const near = await suggestOpenAIModels(env.OPENAI_API_KEY!, ["luna", "sol", "astra"]).catch(() => []);
+    console.error(`[diffy] the OpenAI key cannot use: ${missing.join(", ")} — set DIFFY_MODEL_SMALL / _MEDIUM / _LARGE in .env${near.length ? `\n[diffy] models this key can use: ${near.join(", ")}` : ""}`);
     process.exit(1);
   }
   console.log("[diffy] models ok");

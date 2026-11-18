@@ -176,6 +176,13 @@ export async function checkOpenAIModels(client: OpenAI, models: string[]): Promi
   return [...new Set(models)].filter((m) => !available.has(m));
 }
 
+/** Model ids the key can use whose names contain one of `hints` (to suggest fixes for a wrong id). */
+export async function suggestOpenAIModels(apiKey: string, hints: string[]): Promise<string[]> {
+  const out: string[] = [];
+  for await (const m of new OpenAI({ apiKey }).models.list() as AsyncIterable<{ id: string }>) if (hints.some((h) => m.id.includes(h))) out.push(m.id);
+  return out.sort();
+}
+
 /** Same check with a client created from an API key (keeps the openai dependency inside core). */
 export function checkOpenAIModelsForKey(apiKey: string, models: string[]): Promise<string[]> {
   return checkOpenAIModels(new OpenAI({ apiKey }), models);

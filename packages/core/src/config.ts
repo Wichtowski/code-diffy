@@ -47,9 +47,27 @@ export const DEFAULT_IGNORE = [
   "**/generated/**",
 ];
 
+export type Tier = "small" | "medium" | "large";
+
+/** Default model ids per provider and tier; override with DIFFY_MODEL_SMALL / _MEDIUM / _LARGE. */
+export const TIER_DEFAULTS: Record<"openai" | "anthropic", Record<Tier, string>> = {
+  openai: { small: "gpt-6-luna", medium: "gpt-6.2-sol", large: "gpt-6.2-astra" },
+  anthropic: { small: "claude-haiku-5-5", medium: "claude-sonnet-5-5", large: "claude-opus-5-5" },
+};
+
+/** USD per million tokens for models whose prices are known; add others in diffy.org.yml. */
+export const KNOWN_PRICES: PriceTable = {
+  "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
+  "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
+  "claude-opus-5-5": { input: 4, cachedInput: 0.2, output: 20 },
+};
+
 export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
-  const large = env.DIFFY_OPENAI_LARGE_MODEL || "gpt-6-astra";
-  const small = env.DIFFY_OPENAI_SMALL_MODEL || large;
+  const provider: "openai" | "anthropic" = env.DIFFY_PROVIDER === "anthropic" ? "anthropic" : "openai";
+  const d = TIER_DEFAULTS[provider];
+  const small = env.DIFFY_MODEL_SMALL || env.DIFFY_OPENAI_SMALL_MODEL || d.small;
+  const medium = env.DIFFY_MODEL_MEDIUM || d.medium;
+  const large = env.DIFFY_MODEL_LARGE || env.DIFFY_OPENAI_LARGE_MODEL || d.large;
   return {
     ignore: [...DEFAULT_IGNORE],
     triggers: { label: "diffy-review", readyForReview: true },
@@ -58,17 +76,18 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
     maxWorkers: 8,
     maxConcurrentWorkers: 4,
     maxAgentTurns: { worker: 30, lead: 40 },
+    // small: cheap and parallel · medium: judgement on one unit · large: planning and merging.
     models: {
-      analysis: { provider: "openai", model: small },
-      brief: { provider: "openai", model: large },
-      orchestrator: { provider: "openai", model: large, effort: "high" },
-      workerSmall: { provider: "openai", model: small },
-      workerMedium: { provider: "openai", model: large, effort: "medium" },
-      verify: { provider: "openai", model: large, effort: "medium" },
+      analysis: { provider, model: small },
+      workerSmall: { provider, model: small },
+      workerMedium: { provider, model: medium, effort: "medium" },
+      brief: { provider, model: medium },
+      verify: { provider, model: medium, effort: "medium" },
+      orchestrator: { provider, model: large, effort: "high" },
     },
     contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
     budgetUsdPerMonth: 20,
-    prices: {},
+    prices: { ...KNOWN_PRICES },
     skillPacks: [
       { name: "superpowers", url: "https://github.com/obra/superpowers", commit: "22f0b463e7a5e579904dd6211a520321035526f7", path: "skills" },
       { name: "ecc", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "skills" },
