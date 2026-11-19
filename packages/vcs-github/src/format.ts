@@ -1,8 +1,10 @@
-import { reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
+import { fenced, reviewAsText, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
 
 export const SUMMARY_MARKER = "<!-- diffy:summary -->";
 const sev = (f: Finding) => `${SEVERITY_ICON[f.severity]} ${SEVERITY_LABEL[f.severity]} ·`;
 const MAX_NOTES = 15;
+// GitHub caps a review body at 65,536 characters; the copy block shares that with the summary.
+const MAX_COPY_CHARS = 30_000;
 
 export function findingMarker(id: string): string {
   return `<!-- diffy:finding:${id} -->`;
@@ -77,5 +79,13 @@ export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInB
   out.push(...details);
 
   out.push("", "_Diffy is advisory and never blocks a merge. React 👍/👎 on comments to tell Diffy what's useful._");
+  // GitHub allows no buttons in comments, but shows a copy button on every code block.
+  if (outcome.findings.length) {
+    const text = reviewAsText({ headSha: outcome.headSha, findings: outcome.findings, runUrl: outcome.runUrl });
+    const block = text.length <= MAX_COPY_CHARS ? fenced(text) : `${fenced(text.slice(0, MAX_COPY_CHARS))}
+
+_Truncated; the full text is on the run page._`;
+    out.push("<details><summary>📋 Copy this review</summary>", "", "Use the copy button at the top right of the block.", "", block, "", "</details>");
+  }
   return out.join("\n\n").replace(/\n{3,}/g, "\n\n");
 }

@@ -1,4 +1,5 @@
 export * from "./findings.ts";
+export * from "./review-text.ts";
 export * from "./usage.ts";
 export * from "./config.ts";
 export * from "./diff.ts";

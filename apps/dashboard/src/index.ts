@@ -5,6 +5,7 @@ import {
   loadPackSkills,
   monthOf,
   normalizeSeverity,
+  reviewAsText,
   reviewModeLabel,
   SEVERITIES,
   SEVERITY_ICON,
@@ -52,6 +53,7 @@ a{color:var(--accent)}code{font-size:12px}.muted{color:var(--muted)}
 .tiles{display:flex;gap:12px;flex-wrap:wrap}.tile{border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:140px}
 .tile .v{font-size:20px;font-variant-numeric:tabular-nums}.tile .k{color:var(--muted);font-size:12px}
 .sev-critical{border-color:#d1242f;color:#d1242f}.sev-major{border-color:#bc4c00;color:#bc4c00}.sev-minor{border-color:#9a6700;color:#9a6700}
+.copy{margin-top:28px;padding:7px 14px;border:1px solid var(--line);border-radius:6px;background:transparent;color:var(--fg);font:inherit;cursor:pointer}.copy:hover{border-color:var(--accent)}
 .finding{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin:8px 0}.finding p{margin:6px 0;white-space:pre-wrap}
 </style></head><body><header><b>Diffy</b><a href="/">Projects</a><a href="/usage">Usage</a><a href="/skills">Skills</a></header><main>${body}</main></body></html>`;
 }
@@ -101,6 +103,20 @@ async function projectPage(store: Store, projectId: string): Promise<string> {
   );
 }
 
+/** Copies the whole review as plain markdown. Works on localhost and HTTPS (secure contexts). */
+function copyButton(text: string): string {
+  return `<textarea id="review-text" hidden>${esc(text)}</textarea>
+<button class="copy" id="copy-review" type="button">📋 Copy review</button>
+<script>
+document.getElementById("copy-review").addEventListener("click", async (ev) => {
+  const btn = ev.currentTarget, text = document.getElementById("review-text").value;
+  try { await navigator.clipboard.writeText(text); btn.textContent = "✓ Copied"; }
+  catch { btn.textContent = "Copy failed: select the text below"; const t = document.getElementById("review-text"); t.hidden = false; t.style.cssText = "width:100%;height:240px"; t.select(); }
+  setTimeout(() => { btn.textContent = "📋 Copy review"; }, 2000);
+});
+</script>`;
+}
+
 async function runPage(store: Store, r: ReviewDetail): Promise<string> {
   const feedback = new Map((await store.feedback(r.projectId)).filter((f) => f.reviewId === r.id).map((f) => [f.findingId, f]));
   const meta = (r.meta ?? {}) as {
@@ -139,7 +155,8 @@ ${r.note ? `<p><b>${esc(r.note)}</b></p>` : ""}${meta.plan ? `<h2>Plan</h2><p>${
 <h2>Findings</h2>${r.findings.length ? `<p class="muted">${sevCounts(r.findings)}</p>` : ""}${[...r.findings].sort((a, b) => SEVERITIES.indexOf(sevOf(a)) - SEVERITIES.indexOf(sevOf(b))).map(finding).join("") || '<p class="muted">No findings.</p>'}
 ${list("Skills loaded", meta.skillsUsed)}${list("Skill catalog notes", meta.skillNotes)}${list("Dropped by verification", meta.dropped?.map((d) => `${d.title} — ${d.reason}`))}
 ${list("Not reviewed (file cap)", meta.notReviewed)}${list("Not reviewed (ignored, tests, binary, deleted)", meta.ignored)}${list(".diffy.yml problems", meta.configErrors)}
-<h2>Usage</h2>${usage}`,
+<h2>Usage</h2>${usage}
+${copyButton(reviewAsText({ projectId: r.projectId, prNumber: r.prNumber, headSha: r.headSha, findings: r.findings, note: r.note ?? undefined }))}`,
   );
 }
 
