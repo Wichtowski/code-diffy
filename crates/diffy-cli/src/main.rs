@@ -35,6 +35,13 @@ enum Cmd {
     Remove { name: String },
     /// Change the branch a project's reviews compare against.
     Base { name: String, branch: String },
+    /// Remember which model families write a project's code (used when commits carry no AI markers),
+    /// e.g. `diffy written-with shop anthropic`. `none` forgets it.
+    WrittenWith {
+        name: String,
+        #[arg(required = true, value_parser = ["anthropic", "openai", "google", "cognition", "xai", "other", "none"])]
+        families: Vec<String>,
+    },
     /// Review projects by name or path. With none given, reviews the project you are in. Spends model tokens.
     Review {
         projects: Vec<String>,
@@ -49,6 +56,12 @@ enum Cmd {
         /// Print one JSON document per project, one per line.
         #[arg(long)]
         json: bool,
+        /// Who reviews: auto (a CLI from another model family), api (API keys), or a CLI.
+        #[arg(long, value_parser = ["auto", "api", "claude-code", "codex", "copilot", "devin"])]
+        reviewer: Option<String>,
+        /// Who wrote the change, when commits don't say (comma-separated families).
+        #[arg(long, value_delimiter = ',')]
+        written_with: Option<Vec<String>>,
     },
 }
 
@@ -86,12 +99,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
             reg.set_base(&name, &branch)?;
             println!("{name} now compares against {branch}");
         }
-        Cmd::Review { projects, all, base, head, json } => {
+        Cmd::WrittenWith { name, families } => {
+            let families = if families.iter().any(|f| f == "none") { None } else { Some(families) };
+            reg.set_written_with(&name, families.clone())?;
+            match families {
+                Some(f) => println!("{name} is written with {}", f.join(" + ")),
+                None => println!("{name}: authorship comes from commit markers only"),
+            }
+        }
+        Cmd::Review { projects, all, base, head, json, reviewer, written_with } => {
             let targets = pick(&reg, &projects, all)?;
             let engine = Engine::locate()?;
             let mut failed = false;
             for p in targets {
-                let req = ReviewRequest { repo: p.path.clone(), base: base.clone().unwrap_or_else(|| p.base.clone()), head: head.clone() };
+                let req = ReviewRequest {
+                    base: base.clone().unwrap_or_else(|| p.base.clone()),
+                    head: head.clone(),
+                    reviewer: reviewer.clone(),
+                    written_with: written_with.clone(),
+                    ..ReviewRequest::for_project(&p)
+                };
                 eprintln!("▶ {}  {}..{}", p.name, req.base, req.head);
                 match engine.review(&req, |line| eprintln!("  {line}")) {
                     Ok(o) if json => println!("{}", serde_json::json!({ "project": p.name, "outcome": to_json(&o) })),
@@ -135,6 +162,8 @@ fn to_json(o: &ReviewOutcome) -> serde_json::Value {
         "headSha": o.head_sha,
         "durationMs": o.duration_ms,
         "costUsd": o.cost_usd(),
+        "cost": o.cost_label(),
+        "reviewedBy": o.reviewed_by(),
         "notReviewed": o.not_reviewed,
         "findings": o.findings.iter().map(|f| serde_json::json!({
             "severity": f.severity.label().to_lowercase(),
@@ -147,6 +176,9 @@ fn to_json(o: &ReviewOutcome) -> serde_json::Value {
 fn print_outcome(p: &Project, o: &ReviewOutcome) {
     println!();
     println!("{} — {}{}", p.name, o.status, o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default());
+    if let Some(line) = o.reviewed_by() {
+        println!("{line}");
+    }
     if let Some(plan) = &o.plan {
         println!("plan: {} ({} unit(s)) — {}", plan.mode, plan.units.len(), plan.rationale);
     }
@@ -169,5 +201,5 @@ fn print_outcome(p: &Project, o: &ReviewOutcome) {
     if !o.not_reviewed.is_empty() {
         println!("not reviewed: {}", o.not_reviewed.join(", "));
     }
-    println!("cost ${:.2} · {}s · details in the dashboard (pnpm dashboard)", o.cost_usd(), o.duration_ms / 1000);
+    println!("cost {} · {}s · details in the dashboard (pnpm dashboard)", o.cost_label(), o.duration_ms / 1000);
 }
