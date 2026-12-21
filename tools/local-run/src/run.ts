@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { basename, join } from "node:path";
-import { createProviders, diffyPaths, git, loadOrgConfig, reviewWorkspace, Workspace, type DiffyConfig, type Providers, type ReviewOutcome, type Store, type Usage } from "@diffy/core";
+import { createProviders, diffyPaths, git, loadConfig, reviewWorkspace, Workspace, type DiffyConfig, type Providers, type ReviewOutcome, type Store, type Usage } from "@diffy/core";
 import { createSqliteStore } from "@diffy/store-sqlite";
 
 /**
@@ -19,7 +19,7 @@ export async function runLocal(o: {
   const source = Workspace.open(o.repo);
   const paths = diffyPaths(process.env);
   const store = o.store ?? createSqliteStore(paths.dbPath);
-  const orgConfig = o.orgConfig ?? loadOrgConfig(process.env).config;
+  const orgConfig = o.orgConfig ?? loadConfig(process.env).config;
   const providers = o.providers ?? createProviders(process.env, orgConfig.prices);
   const projectId = `local/${basename(source.root)}`;
   const headSha = (await git(source.root, ["rev-parse", "--verify", `${o.head}^{commit}`])).stdout.trim();

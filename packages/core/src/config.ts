@@ -1,4 +1,3 @@
-import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
@@ -76,8 +75,14 @@ export const TIER_DEFAULTS: Record<"openai" | "anthropic", Record<Tier, string>>
   anthropic: { small: "claude-haiku-5-5", medium: "claude-sonnet-5-5", large: "claude-opus-5-5" },
 };
 
-/** USD per million tokens for models whose prices are known; add others in diffy.org.yml. */
+/**
+ * USD per million tokens for the default tier models. OpenAI: Standard tier, checked 2026-11-18
+ * (https://developers.openai.com/api/docs/pricing); long-context and cache-write surcharges not modelled.
+ */
 export const KNOWN_PRICES: PriceTable = {
+  "gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "gpt-6.2-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
   "claude-opus-5-5": { input: 4, cachedInput: 0.2, output: 20 },
@@ -239,24 +244,17 @@ export const DIFFY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 const fromRoot = (p: string) => (isAbsolute(p) ? p : resolve(DIFFY_ROOT, p));
 
-export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string; orgConfigPath: string } {
+export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string } {
   return {
     dbPath: fromRoot(env.DIFFY_DB_PATH || ".diffy/diffy.db"),
     workdir: fromRoot(env.DIFFY_WORKDIR || ".diffy/work"),
-    orgConfigPath: fromRoot(env.DIFFY_ORG_CONFIG || "diffy.org.yml"),
   };
 }
 
-/** Org config = defaults + optional diffy.org.yml (trusted, org-owned: prices, packs, budgets, models, locked skills). */
-export function loadOrgConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
-  const base = defaultConfig(env);
-  const path = diffyPaths(env).orgConfigPath;
-  let config = base;
-  if (existsSync(path)) {
-    const o = (parseYaml(readFileSync(path, "utf8")) ?? {}) as Partial<DiffyConfig>;
-    config = { ...base, ...o, models: { ...base.models, ...(o.models ?? {}) }, triggers: { ...base.triggers, ...(o.triggers ?? {}) } };
-  }
+/** The trusted base config (defaults plus env), with a warning for models that have no known price. */
+export function loadConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
+  const config = defaultConfig(env);
   const unpriced = [...new Set(MODEL_ROLES.map((r) => config.models[r].model))].filter((m) => !config.prices[m]);
-  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (set prices in diffy.org.yml)`] : [];
+  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (add them to KNOWN_PRICES)`] : [];
   return { config, warnings };
 }

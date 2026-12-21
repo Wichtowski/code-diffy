@@ -1,7 +1,7 @@
 #!/usr/bin/env -S npx tsx
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { loadOrgConfig, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage } from "@diffy/core";
+import { loadConfig, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage } from "@diffy/core";
 import { runLocal } from "./run.ts";
 
 const { values } = parseArgs({
@@ -13,7 +13,7 @@ if (!values.repo) {
   process.exit(2);
 }
 
-loadOrgConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
+loadConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
 // pnpm runs this from tools/local-run; resolve --repo against where the user typed the command.
 const repo = resolve(process.env.INIT_CWD ?? process.cwd(), values.repo);
 const outcome = await runLocal({ repo, base: values.base!, head: values.head! });

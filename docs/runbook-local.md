@@ -20,15 +20,7 @@ cp .env.example .env
 
 Fill in `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET`, `SMEE_URL`, `OPENAI_API_KEY`, and the model tiers: `DIFFY_PROVIDER` (openai or anthropic) and `DIFFY_MODEL_SMALL` / `_MEDIUM` / `_LARGE` (e.g. luna-6 / sol 6.2 / astra 6.2, or Haiku / Sonnet / Opus 5.5). If an id is wrong, the server prints the luna/sol/astra ids your key can use.
 
-Optional `diffy.org.yml` in the repo root (org-owned settings):
-
-```yaml
-budgetUsdPerMonth: 20
-prices:                     # USD per million tokens — needed for costs and budgets
-  <large-model>: { input: 0, cachedInput: 0, output: 0 }
-  <small-model>: { input: 0, cachedInput: 0, output: 0 }
-lockedSkills: []            # org skills repos may not extend
-```
+Model prices for the default tier models are in `KNOWN_PRICES` (`packages/core/src/config.ts`); the monthly budget defaults to $20. A model without a known price is counted as $0, and the server warns at startup.
 
 **Set a monthly spending limit on the OpenAI project of the R&D key** before running anything.
 

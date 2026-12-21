@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { parse as parseYaml } from "yaml";
-import { diffyPaths, loadOrgConfig, sumUsage, type ReviewOutcome } from "@diffy/core";
+import { diffyPaths, loadConfig, sumUsage, type ReviewOutcome } from "@diffy/core";
 import { runLocal } from "@diffy/local-run";
 import { scorePr, type ExpectedPr } from "./score.ts";
 
@@ -21,7 +21,7 @@ if (previous) console.log(`previous run ${previous}: $${(JSON.parse(readFileSync
 
 const repo = join(ROOT, ".diffy/eval-repo/azulejo-api");
 execFileSync(join(ROOT, "demo/scripts/build-pr-repo.sh"), [repo, ...expected.map((e) => e.id)], { stdio: ["ignore", "ignore", "inherit"] });
-loadOrgConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
+loadConfig(process.env).warnings.forEach((w) => console.warn(`[diffy] ${w}`));
 if (!existsSync(repo)) throw new Error("demo repo build failed");
 
 const rows: { id: string; run: number; score: ReturnType<typeof scorePr>; costUsd: number; status: string; mode?: string; error?: string }[] = [];
