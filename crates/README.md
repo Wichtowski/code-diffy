@@ -2,7 +2,7 @@
 
 Register local git repositories as projects and run Diffy reviews on them, from a terminal (`diffy`) or a GPUI desktop app (`diffy-app`). Both share one project list.
 
-They drive the TypeScript engine in this repository (`pnpm local-run --json`). Nothing is reimplemented in Rust. So you need this checkout with `pnpm install` done and a model key in `.env`, as for `pnpm local-run`. Reviews run in a temporary worktree, never in your working tree, and show up in `pnpm dashboard` under `local/<folder>`.
+They drive the TypeScript engine in this repository (`pnpm local-run --json`). Nothing is reimplemented in Rust. So you need this checkout with `pnpm install` done, and either an AI CLI logged in (`claude`, `codex` or `devin`: the review is done by a model family other than the one that wrote the change, on your subscription) or a model key in `.env`. See "Local reviews" in the main README. Reviews run in a temporary worktree, never in your working tree, and show up in `pnpm dashboard` under `local/<folder>`.
 
 ## Build
 
@@ -24,8 +24,13 @@ diffy base shop release/2.0             # change what reviews compare against
 diffy review shop api                   # by name or path; spends model tokens
 diffy review                            # the project you are in
 diffy review --all --json               # one JSON line per project
+diffy review shop --reviewer devin      # force a reviewer: auto (default), api, claude-code, codex, copilot, devin
+diffy review shop --written-with openai # who wrote it, when the commits don't say
+diffy written-with shop anthropic       # remember that for the project (none: forget)
 diffy remove api                        # unregisters; the repo is left alone
 ```
+
+A review prints who reviewed and why, e.g. `reviewed by Codex (openai gpt-6.2-astra) · code by anthropic (detected: 3 markers)`.
 
 `diffy review` compares `HEAD` with where it branched from the project's base. Override with `--base` and `--head`.
 
@@ -37,7 +42,7 @@ cargo run --release -p diffy-app
 
 - **Add projects…** opens a folder picker, and you can pick several at once.
 - **HEAD vs main ▾** picks the base branch.
-- **Run review** shows the engine's progress live, then the findings, most severe first. Different projects can review at the same time.
+- **Run review** first checks who wrote the change. If the commits don't say and the project has no setting, it asks (Anthropic, OpenAI, Google, Cognition or Don't know, with "Remember for this project"). Then it shows the engine's progress live, and the findings, most severe first, under a line saying who reviewed. Different projects can review at the same time.
 
 ## Where things live
 

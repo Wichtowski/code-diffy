@@ -22,6 +22,8 @@ Fill in `GITHUB_APP_ID`, `GITHUB_PRIVATE_KEY_PATH`, `GITHUB_WEBHOOK_SECRET`, `SM
 
 Model prices for the default tier models are in `KNOWN_PRICES` (`packages/core/src/config.ts`); the monthly budget defaults to $20. A model without a known price is counted as $0, and the server warns at startup.
 
+The server runs on API keys only: it refuses `DIFFY_PROVIDER=auto` or a CLI name (`claude-code`, `codex`, `copilot`, `devin`), which are for local reviews on your own subscriptions.
+
 **Set a monthly spending limit on the OpenAI project of the R&D key** before running anything.
 
 ## 3. Run

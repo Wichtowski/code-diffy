@@ -40,7 +40,7 @@ GitHub ──webhook──▶ apps/server ──queue──▶ pipeline (package
 | `apps/server` | Webhook receiver, queue, feedback sync, dashboard |
 | `apps/dashboard` | Local web dashboard |
 | `tools/local-run` | Review any local branch without GitHub |
-| `tools/eval` | Score Diffy against a set of PRs with planted issues (the set, `demo/`, has been removed; add a new one to use it) |
+| `tools/eval` | Score Diffy against the planted-bug cases in `eval/` |
 
 **Security.** Agents only have read-only tools confined to the checkout (no shell, no network, no `.git`). Everything from the PR — code, text, tool output, skills, other agents' output — is wrapped as untrusted data. The GitHub token never stays on disk and never reaches a model. Fork PRs are not reviewed.
 
@@ -58,9 +58,21 @@ Without GitHub:
 
 ```bash
 pnpm local-run --repo ../some-repo --base main --head my-branch
-pnpm eval --only <pr-id>              # scored benchmark run; needs a benchmark set in demo/ (spends tokens)
+pnpm eval [--only missing-await,off-by-one] [--reviewer auto]   # scored run over eval/ (spends quota or tokens)
 pnpm dashboard
+pnpm test                             # unit tests (no model calls)
 ```
+
+### Local reviews: a second opinion from a different AI
+
+Local reviews (`pnpm local-run`, the `diffy` CLI and the desktop app in `crates/`) run on the AI subscriptions already logged in on your machine: Claude Code (`claude`), Codex (`codex`) and Devin (`devin`); Copilot (`copilot`) is off until its isolation is verified (`DIFFY_COPILOT=1` to try it). Diffy works out which model family wrote the change and picks a reviewer from a different one.
+
+- **Who wrote it:** `Co-Authored-By` trailers and bot authors in the commits (Claude, Codex, Copilot, Devin), branch prefixes (`claude/`, `codex/`, …); else the project's setting (`diffy written-with <project> <family>`); else `--written-with <family,…>` or the app's picker.
+- **Who reviews:** the first logged-in CLI, in `DIFFY_REVIEWERS` order (default `codex,claude-code,copilot,devin`), whose model family did not write it. If only the author's family is available, the review says "same family". `--reviewer <cli>` forces one; `--reviewer api` uses API keys as configured (`DIFFY_PROVIDER`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`).
+- **Safety:** the CLI runs in an empty temp dir with all its own tools off (no shell, file access, web), reads the code only through Diffy's read-only tools over a local MCP server, and gets no API keys from your environment. Nothing is written to your CLI settings.
+- **Cost:** shown as "subscription". `DIFFY_CLI_SESSIONS` (default 1) limits parallel sessions per CLI, `DIFFY_CLI_TIMEOUT_MS` (default 15 min) caps one session, `DIFFY_CLI_MODELS` (JSON) overrides the model per CLI, family and tier, and `DIFFY_CLI_LOG_DIR` keeps each session's output for debugging.
+
+The webhook server and `pnpm review-pr` use API keys only: personal subscriptions behind a shared server would break the vendors' terms, so they refuse `DIFFY_PROVIDER=auto` or a CLI name.
 
 ## Status and roadmap
 
