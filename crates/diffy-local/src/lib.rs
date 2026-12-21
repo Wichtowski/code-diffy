@@ -5,6 +5,7 @@
 //! - [`outcome`]: the review result as the engine prints it.
 
 pub mod engine;
+pub mod git;
 pub mod outcome;
 pub mod registry;
 
