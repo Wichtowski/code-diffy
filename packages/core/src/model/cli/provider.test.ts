@@ -146,3 +146,17 @@ test("a session ends even when a grandchild keeps the CLI's output pipes open", 
     } catch {}
   }
 });
+
+test("structured tells the CLI model to answer through the submit tool, never as text", async () => {
+  let system = "";
+  const d = driver({ calls: [{ name: "submit", args: { answer: "y" } }] });
+  const inner = d.invocation.bind(d);
+  d.invocation = async (i) => {
+    system = i.systemPrompt;
+    return inner(i);
+  };
+  await createCliProvider(d, opts()).structured({ role: "orchestrator", model: req.model, system: [{ text: "You plan reviews." }], user: "u", schema: z.object({ answer: z.string() }) });
+  assert.match(system, /^You plan reviews\./);
+  assert.match(system, /call(ing)? the `submit` tool/i);
+  assert.match(system, /not .*as text/i);
+});

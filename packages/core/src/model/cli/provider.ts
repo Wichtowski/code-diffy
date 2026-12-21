@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Usage } from "../../usage.ts";
@@ -10,6 +10,8 @@ import { DRIVERS } from "./drivers/index.ts";
 import { Semaphore } from "./semaphore.ts";
 
 const STDERR_TAIL = 20;
+const STRUCTURED_INSTRUCTION =
+  "Deliver your answer only by calling the `submit` tool once, with the answer as its arguments. Do not write the answer as text: text is discarded.";
 const ERROR_MAX = 1000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
 /** After a kill, how long to wait for the exit before giving up on the process and its pipes. */
@@ -38,7 +40,7 @@ type Ending = "exited" | "submitted" | "over_budget" | "timeout";
  * are served over an MCP bridge, the CLI runs in an empty temp dir with its own tools off, and the
  * submitted output is the result. Calls are billed to the user's subscription (costUsd 0).
  */
-export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore; timeoutMs: number; graceMs?: number }): ModelProvider {
+export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore; timeoutMs: number; graceMs?: number; logDir?: string }): ModelProvider {
   const graceMs = opts.graceMs ?? 10_000;
 
   async function session<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
@@ -114,6 +116,11 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
     } catch (e) {
       return { output: null, stopReason: "error", error: (e as Error).message, usage: usage() };
     } finally {
+      if (opts.logDir) {
+        // Opt-in diagnostics (DIFFY_CLI_LOG_DIR): the CLI's full output for this session.
+        await mkdir(opts.logDir, { recursive: true });
+        await writeFile(join(opts.logDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${req.role}-${driver.name}.log`), `${stdout}\n--- stderr (tail)\n${stderr.join("\n")}\n`, { mode: 0o600 });
+      }
       await bridge.close();
       await rm(dir, { recursive: true, force: true });
     }
@@ -123,7 +130,9 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
     name: driver.name,
     runAgent: (req) => opts.sessions.run(() => session(req)),
     async structured<T>(req: StructuredRequest<T>) {
-      const r = await this.runAgent({ role: req.role, model: req.model, system: req.system, user: req.user, tools: [], submit: { name: "submit", description: "Submit the answer.", schema: req.schema }, maxTurns: 3 });
+      // API providers enforce the schema natively; a CLI model must be told the answer goes through the tool.
+      const system = [...req.system, { text: STRUCTURED_INSTRUCTION }];
+      const r = await this.runAgent({ role: req.role, model: req.model, system, user: req.user, tools: [], submit: { name: "submit", description: "Submit the answer.", schema: req.schema }, maxTurns: 3 });
       if (r.output === null) throw new ModelError(`${req.role}: ${r.error ?? r.stopReason}`, { usage: r.usage[0] });
       return { output: r.output, usage: r.usage[0]! };
     },
@@ -134,5 +143,6 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
 export function createCliProviders(env: NodeJS.ProcessEnv, clis: CliName[]): Providers {
   const sessions = Math.max(1, Number(env.DIFFY_CLI_SESSIONS) || 1);
   const timeoutMs = Number(env.DIFFY_CLI_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS;
-  return Object.fromEntries(clis.map((c) => [c, createCliProvider(DRIVERS[c], { sessions: new Semaphore(sessions), timeoutMs })]));
+  const logDir = env.DIFFY_CLI_LOG_DIR || undefined;
+  return Object.fromEntries(clis.map((c) => [c, createCliProvider(DRIVERS[c], { sessions: new Semaphore(sessions), timeoutMs, logDir })]));
 }
