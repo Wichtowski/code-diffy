@@ -1,0 +1,50 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { checkAvailable, defaultExec, type CliDriver } from "../driver.ts";
+
+export const claudeCode: CliDriver = {
+  name: "claude-code",
+  label: "Claude Code",
+  minVersion: "2.1.346",
+  available(exec = defaultExec) {
+    return checkAvailable({ name: "claude-code", label: "Claude Code", minVersion: "2.1.346", cmd: "claude" }, exec, async (x) => {
+      const r = await x("claude", ["auth", "status"]);
+      try {
+        return r.code === 0 && JSON.parse(r.stdout).loggedIn === true;
+      } catch {
+        return false;
+      }
+    });
+  },
+  async invocation(i) {
+    const mcpFile = join(i.sessionDir, "mcp.json");
+    await writeFile(mcpFile, JSON.stringify({ mcpServers: { diffy: { type: "http", url: i.mcpUrl } } }));
+    const cwd = join(i.sessionDir, "run");
+    await mkdir(cwd, { recursive: true });
+    return {
+      cmd: "claude",
+      args: [
+        "-p", i.userPrompt,
+        "--strict-mcp-config", "--mcp-config", mcpFile,
+        "--tools", "",
+        "--allowedTools", i.toolNames.map((t) => `mcp__diffy__${t}`).join(","),
+        "--append-system-prompt", i.systemPrompt,
+        "--setting-sources", "",
+        "--output-format", "json",
+        "--model", i.model,
+      ],
+      env: {},
+      cwd,
+    };
+  },
+  parseUsage(stdout) {
+    try {
+      const u = JSON.parse(stdout.trim().split("\n").at(-1) ?? "").usage;
+      if (!u) return null;
+      const cached = u.cache_read_input_tokens ?? 0;
+      return { inputTokens: (u.input_tokens ?? 0) + cached + (u.cache_creation_input_tokens ?? 0), cachedInputTokens: cached, outputTokens: u.output_tokens ?? 0 };
+    } catch {
+      return null;
+    }
+  },
+};
