@@ -65,6 +65,11 @@ const FAMILY_PATTERNS: [RegExp, Family][] = [
   [/grok/i, "xai"],
 ];
 
+/** One spelling for model ids from any source: "Claude Opus 5.5" and "claude-opus-5.5" → "claude-opus-5-5". */
+export function normaliseModelId(m: string): string {
+  return m.toLowerCase().replace(/[\s.]+/g, "-");
+}
+
 export function familyOf(modelId: string): Family | null {
   return FAMILY_PATTERNS.find(([re]) => re.test(modelId))?.[1] ?? null;
 }

@@ -54,3 +54,15 @@ test("DIFFY_REVIEWERS orders CLIs, drops unknown names and appends the rest", ()
   assert.deepEqual(parsePreference({ DIFFY_REVIEWERS: "devin,bogus" }), ["devin", "codex", "claude-code", "copilot"]);
   assert.deepEqual(parsePreference({}), ["codex", "claude-code", "copilot", "devin"]);
 });
+
+test("a same-family fallback never lands on another model that also wrote the code", () => {
+  // Sol and Luna wrote it; Astra did not: medium must not fall back to Luna.
+  const r = chooseReviewer({ ...base, authors: ["openai"], authorModels: ["gpt-6.2-sol", "gpt-6-luna"], available: ["codex"] });
+  assert.equal(r?.models.medium, "gpt-6.2-astra");
+  assert.equal(r?.models.large, "gpt-6.2-astra");
+});
+
+test("author model ids match however they are spelled", () => {
+  const r = chooseReviewer({ ...base, authors: ["anthropic"], authorModels: ["Claude Opus 5.5"], available: ["claude-code"] });
+  assert.equal(r?.models.large, "claude-sonnet-5-5");
+});

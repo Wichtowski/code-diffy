@@ -1,5 +1,5 @@
 import type { Tier } from "../config.ts";
-import type { Catalogue, Family } from "./catalogue.ts";
+import { normaliseModelId, type Catalogue, type Family } from "./catalogue.ts";
 import { CLI_NAMES, type CliName } from "./provider.ts";
 
 export type Reviewer = { cli: CliName; family: Family; models: Record<Tier, string>; sameFamily: boolean; authorsKnown: boolean };
@@ -15,14 +15,11 @@ export function parsePreference(env: NodeJS.ProcessEnv): CliName[] {
   return [...new Set([...named, ...DEFAULT_PREFERENCE])];
 }
 
-/** The author's own model must not lead a same-family review: large → medium, medium → small. */
+/** In a same-family review, medium and large take the nearest tier model no author used; if all were used, they stay. */
 function avoidAuthorModels(t: Record<Tier, string>, authorModels: string[]): Record<Tier, string> {
-  const wrote = (m: string) => authorModels.some((a) => a.toLowerCase().replace(/[\s.]+/g, "-") === m.toLowerCase().replace(/[\s.]+/g, "-"));
-  return {
-    small: t.small,
-    medium: wrote(t.medium) ? t.small : t.medium,
-    large: wrote(t.large) ? (wrote(t.medium) ? t.small : t.medium) : t.large,
-  };
+  const authors = new Set(authorModels.map(normaliseModelId));
+  const firstFree = (order: string[]) => order.find((m) => !authors.has(normaliseModelId(m))) ?? order[0]!;
+  return { small: t.small, medium: firstFree([t.medium, t.small, t.large]), large: firstFree([t.large, t.medium, t.small]) };
 }
 
 /** Pick a reviewer (CLI and model family) whose family did not write the change, from the CLIs available. */

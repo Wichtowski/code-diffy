@@ -1,4 +1,4 @@
-import { familyOf, type Family } from "./model/catalogue.ts";
+import { familyOf, normaliseModelId, type Family } from "./model/catalogue.ts";
 
 export type Commit = { sha?: string; author: string; email: string; message: string };
 export type AuthorshipSource = "detected" | "project" | "picked" | "unknown";
@@ -7,9 +7,7 @@ export type Detected = { families: Family[]; models: string[]; evidence: string[
 
 const MODEL_RE = /\b(claude[- ](?:opus|sonnet|haiku|fable|mythos)[- ]\d+(?:[.-]\d+)?|gpt-\d+(?:\.\d+)?(?:-[a-z]+)?|gemini-[\d.]+(?:-[a-z]+)?|swe-\d+(?:-\d+)?|grok-\d+(?:\.\d+)?)\b/gi;
 
-/** "Claude Opus 5.5" → "claude-opus-5-5": lowercase, spaces and dots become dashes. */
-const normaliseModel = (m: string) => m.toLowerCase().replace(/[\s.]+/g, "-");
-const modelsIn = (text: string) => [...text.matchAll(MODEL_RE)].map((m) => normaliseModel(m[1]!));
+const modelsIn = (text: string) => [...text.matchAll(MODEL_RE)].map((m) => normaliseModelId(m[1]!));
 const trailers = (message: string) => message.split("\n").filter((l) => /^co-authored-by:/i.test(l.trim()));
 
 const BRANCH_PREFIXES: [string, Family][] = [
