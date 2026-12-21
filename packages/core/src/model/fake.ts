@@ -5,6 +5,7 @@ import {
   type AgentRequest,
   type AgentResult,
   type ModelProvider,
+  type ProviderName,
   type PromptBlock,
   type StopReason,
   type StructuredRequest,
@@ -32,7 +33,7 @@ export class FakeProvider implements ModelProvider {
   private readonly cursors = new Map<string, number>();
 
   constructor(
-    readonly name: "openai" | "anthropic",
+    readonly name: ProviderName,
     private readonly script: FakeScript,
   ) {}
 

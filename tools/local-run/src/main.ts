@@ -1,7 +1,7 @@
 #!/usr/bin/env -S npx tsx
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { loadConfig, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage } from "@diffy/core";
+import { formatCost, loadConfig, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL } from "@diffy/core";
 import { runLocal } from "./run.ts";
 
 const { values } = parseArgs({
@@ -33,5 +33,5 @@ if (values.json) {
     for (const f of fs) console.log(`  ${SEVERITY_ICON[f.severity]} ${SEVERITY_LABEL[f.severity]}: ${f.title}  ${f.file}${f.line ? `:${f.line}` : ""}${f.skill ? `  [${f.skill}]` : ""}\n     ${f.body.replace(/\n/g, "\n     ")}`);
   }
   if (outcome.notReviewed.length) console.log(`\nnot reviewed: ${outcome.notReviewed.join(", ")}`);
-  console.log(`\ncost: $${sumUsage(outcome.usage).totalCostUsd.toFixed(2)} · ${Math.round(outcome.durationMs / 1000)}s · see it in the dashboard (pnpm dashboard)`);
+  console.log(`\ncost: ${formatCost(outcome.usage)} · ${Math.round(outcome.durationMs / 1000)}s · see it in the dashboard (pnpm dashboard)`);
 }

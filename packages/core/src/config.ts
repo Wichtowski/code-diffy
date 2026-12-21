@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import type { ProviderName } from "./model/provider.ts";
 import type { SkillPack } from "./skills.ts";
 import type { PriceTable } from "./usage.ts";
 
@@ -9,7 +10,7 @@ export type ModelRole = "analysis" | "brief" | "orchestrator" | "workerSmall" | 
 export const MODEL_ROLES: ModelRole[] = ["analysis", "brief", "orchestrator", "workerSmall", "workerMedium", "verify"];
 
 export type Effort = "low" | "medium" | "high";
-export type RoleModel = { provider: "openai" | "anthropic"; model: string; effort?: Effort };
+export type RoleModel = { provider: ProviderName; model: string; effort?: Effort };
 
 export type DiffyConfig = {
   ignore: string[];
@@ -126,7 +127,7 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
 
 const RoleModelSchema = z
   .object({
-    provider: z.enum(["openai", "anthropic"]),
+    provider: z.enum(["openai", "anthropic", "claude-code", "codex", "copilot", "devin"]),
     model: z.string().min(1),
     effort: z.enum(["low", "medium", "high"]).optional(),
   })
