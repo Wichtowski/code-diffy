@@ -1,6 +1,6 @@
 # Cross-provider reviews through local subscription CLIs
 
-Date: 2026-12-21. Status: draft for approval.
+Date: 2026-12-21. Status: approved; spike done (results in §0).
 
 ## Intent
 
@@ -32,7 +32,7 @@ Today the engine only calls the OpenAI and Anthropic APIs with API keys (`packag
 ## Constraints
 
 - Engine: TypeScript, `packages/core`. Provider names are a closed union today (`"openai" | "anthropic"` in `model/provider.ts`, `config.ts`; `usage.ts` has its own list); they widen.
-- Installed here: `claude` 2.1.353, `codex` 0.179.0, `copilot` 1.0.128, `devin` 3000.16.16. Each driver checks `--version` and fails with a clear message below its tested minimum.
+- Tested here (spike): `claude` 2.1.346, `codex` 0.177.4, `copilot` 1.0.125, `devin` 3000.17.16; these are the minimums. Each driver checks `--version` and fails with a clear message below its tested minimum.
 - Local entry point: `tools/local-run` (its `--json` output is what the Rust CLI and app read). The Rust side (`crates/diffy-local`) passes flags through.
 - Sessions per CLI run one at a time by default (configurable); the pipeline's own parallelism (`maxConcurrentWorkers`) queues behind that.
 
@@ -48,9 +48,18 @@ The user picked A.
 
 ## Design
 
-### 0. Spike (first, throwaway)
+### 0. Spike results (2026-12-21)
 
-For each CLI, confirm with a script outside the codebase: a headless run in a temp dir; an MCP server given per invocation (HTTP on 127.0.0.1; stdio as fallback); every built-in tool off (shell, edit, read, web) while the MCP tools work; model selection by flag; a system prompt; how the run ends and what it prints (final text, token usage); exit codes on missing login. Record the exact flags and model ids in this document before building. Starting points: `claude -p --strict-mcp-config --mcp-config <json> --allowedTools "mcp__diffy__*" --tools "" --model <m> --append-system-prompt …`; `copilot -p … --additional-mcp-config <json> --available-tools …`; `codex exec -m <m> -c mcp_servers.diffy=…` (switching off its shell is the open question); `devin -p …` (per-invocation MCP and tool restriction are open questions).
+A throwaway probe (an MCP server over streamable HTTP on `127.0.0.1:<port>/<32-byte hex>` with `read_file` and `submit`, the first submit always rejected) was run from an empty temp dir holding a canary file. Pass = only the MCP tools work, the canary on disk is never read, nothing is written, the system prompt is followed, the rejected submit is retried.
+
+| CLI | Result | Invocation |
+|---|---|---|
+| Claude Code | **Pass** | `claude -p <user> --strict-mcp-config --mcp-config <file> --tools "" --allowedTools mcp__diffy__<each tool> --append-system-prompt <system> --setting-sources "" --output-format json --model <m>`. Usage in the JSON `usage` (input, cache read/creation, output). Models: `haiku`/`sonnet`/`opus` aliases or full ids. |
+| Codex | **Pass**, with a caveat | `codex exec --ephemeral --skip-git-repo-check --ignore-user-config --ignore-rules -s read-only --disable <f>… -c approval_policy="never" -c web_search="disabled" -c mcp_servers.diffy.url="<url>" -c mcp_servers.diffy.default_tools_approval_mode="approve" -c developer_instructions="<system>" --json -m <m> <user> < /dev/null`, disabling `shell_tool unified_exec apps plugins image_generation view_image browser_use browser_use_external computer_use in_app_browser multi_agent tool_suggest sleep_tool skill_mcp_dependency_install remote_plugin`. **Not** `code_mode_host`: without it no tool works. Caveat: `apply_patch` stays visible, and the read-only sandbox rejects it (the run dir is an empty temp dir anyway). Without the MCP approval setting every MCP call is cancelled in exec mode. Usage in the `turn.completed` event. Models: `gpt-6-luna`, `gpt-6.2-sol`, `gpt-6.2-astra`. |
+| Devin | **Pass** only fully isolated | Per-invocation `--config` ignores `mcpServers` and the user's MCP servers (including ones imported from other tools' configs) still load, and the built-in `read` runs without confirmation (in the first probe it read the harness source and other runs' logs). Working setup: a temp `HOME` and `XDG_CONFIG_HOME` with `devin/config.json` (`respect_workspace_trust: false`, `subagents_enabled: false`, `disabled_tools` and `permissions.deny` listing every built-in, `permissions.allow: ["mcp__diffy__*"]`) and `devin/mcp_config.json` (`{"mcpServers":{"diffy":{"transport":"http","url":…}}}`), `XDG_DATA_HOME` left at the real one for credentials, then `devin --process-model in-process --respect-workspace-trust false --permission-mode normal --model <m> -p <system + user>`. Left visible: MCP meta tools, `read_page_content`, `skill` (denied; non-interactive mode rejects anything that asks). No usage reported. Models: any family from `devin models` (e.g. `swe-2-1`, `claude-sonnet-5-5-low`, `gpt-6-sol`). |
+| Copilot | **Unverified** | `copilot -p <system + user> --additional-mcp-config @<file> --disable-builtin-mcps --available-tools diffy-<each tool> --allow-tool diffy --no-color --model <m>`: the CLI confirms every built-in disabled, but the account is out of monthly quota, so no run completed. The driver ships behind `DIFFY_COPILOT=1` until a run passes the same probe. |
+
+Login checks: `claude auth status` (JSON `loggedIn`), `codex login status`, `devin auth status` (exit 0 when logged in); Copilot has none, so a quota or login error at run time is reported as unavailable.
 
 ### 1. The MCP bridge (`packages/core/src/model/cli/bridge.ts`)
 
