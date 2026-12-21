@@ -1,0 +1,24 @@
+[package]
+name = "diffy-app"
+description = "Desktop app (GPUI) for running Diffy on registered local projects"
+edition.workspace = true
+version.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "diffy-app"
+path = "src/main.rs"
+
+[features]
+default = ["wayland"]
+wayland = ["gpui_platform/wayland"]
+# X11 needs libxkbcommon-x11-dev on Debian/Ubuntu: cargo run -p diffy-app --features x11
+x11 = ["gpui_platform/x11"]
+
+[dependencies]
+diffy-local.workspace = true
+anyhow.workspace = true
+gpui = "0.3"
+# font-kit renders text on macOS and does nothing elsewhere.
+gpui_platform = { version = "0.3", features = ["font-kit"] }

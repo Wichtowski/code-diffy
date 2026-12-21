@@ -1,0 +1,4 @@
+# GPUI 0.3 needs a recent stable: its macros use str::trim_prefix, and oo7 0.7.3 needs 1.95+.
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]

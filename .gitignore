@@ -4,3 +4,6 @@ dist/
 *.pem
 .env
 .superpowers/
+
+# Rust
+rust/target/

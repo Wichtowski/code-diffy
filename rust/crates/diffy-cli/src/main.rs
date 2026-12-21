@@ -1,0 +1,173 @@
+//! `diffy`: register local repositories as projects and run Diffy reviews on them.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use diffy_local::outcome::Layer;
+use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
+
+#[derive(Parser)]
+#[command(name = "diffy", version, about = "Run Diffy reviews on local projects")]
+struct Cli {
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Register the git repository containing PATH as a project.
+    Add {
+        path: PathBuf,
+        /// Project name (default: the repository's folder name).
+        #[arg(long)]
+        name: Option<String>,
+        /// Branch reviews compare against.
+        #[arg(long, default_value = "main")]
+        base: String,
+    },
+    /// List registered projects.
+    #[command(alias = "ls")]
+    List,
+    /// Unregister a project (the repository itself is left alone).
+    #[command(alias = "rm")]
+    Remove { name: String },
+    /// Change the branch a project's reviews compare against.
+    Base { name: String, branch: String },
+    /// Review projects by name or path. With none given, reviews the project you are in. Spends model tokens.
+    Review {
+        projects: Vec<String>,
+        /// Review every registered project.
+        #[arg(long, conflicts_with = "projects")]
+        all: bool,
+        /// Override the project's base branch for this run.
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long, default_value = "HEAD")]
+        head: String,
+        /// Print one JSON document per project, one per line.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    let mut reg = Registry::load_default()?;
+    match cli.command {
+        Cmd::Add { path, name, base } => {
+            let p = reg.add(&path, name.as_deref(), Some(&base))?;
+            println!("added {} → {} (base {})", p.name, p.path.display(), p.base);
+        }
+        Cmd::List => {
+            if reg.projects().is_empty() {
+                println!("no projects yet: diffy add <path>");
+            }
+            let width = reg.projects().iter().map(|p| p.name.len()).max().unwrap_or(0);
+            for p in reg.projects() {
+                println!("{:width$}  {}  (base {})", p.name, p.path.display(), p.base);
+            }
+        }
+        Cmd::Remove { name } => {
+            let p = reg.remove(&name)?;
+            println!("removed {} ({})", p.name, p.path.display());
+        }
+        Cmd::Base { name, branch } => {
+            reg.set_base(&name, &branch)?;
+            println!("{name} now compares against {branch}");
+        }
+        Cmd::Review { projects, all, base, head, json } => {
+            let targets = pick(&reg, &projects, all)?;
+            let engine = Engine::locate()?;
+            let mut failed = false;
+            for p in targets {
+                let req = ReviewRequest { repo: p.path.clone(), base: base.clone().unwrap_or_else(|| p.base.clone()), head: head.clone() };
+                eprintln!("▶ {}  {}..{}", p.name, req.base, req.head);
+                match engine.review(&req, |line| eprintln!("  {line}")) {
+                    Ok(o) if json => println!("{}", serde_json::json!({ "project": p.name, "outcome": to_json(&o) })),
+                    Ok(o) => print_outcome(&p, &o),
+                    Err(e) => {
+                        failed = true;
+                        eprintln!("✗ {}: {e:#}", p.name);
+                    }
+                }
+            }
+            if failed {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn pick(reg: &Registry, queries: &[String], all: bool) -> Result<Vec<Project>> {
+    if all {
+        if reg.projects().is_empty() {
+            bail!("no projects registered: diffy add <path>");
+        }
+        return Ok(reg.projects().to_vec());
+    }
+    if queries.is_empty() {
+        let cwd = std::env::current_dir()?;
+        let p = reg
+            .find(&cwd.to_string_lossy())
+            .with_context(|| format!("{} is not a registered project: name one, or diffy add .", cwd.display()))?;
+        return Ok(vec![p.clone()]);
+    }
+    queries.iter().map(|q| reg.find(q).cloned().with_context(|| format!("no project matches \"{q}\" (see diffy list)"))).collect()
+}
+
+/// Only the fields this side parses, so `--json` stays a stable subset of the engine's output.
+fn to_json(o: &ReviewOutcome) -> serde_json::Value {
+    serde_json::json!({
+        "status": o.status,
+        "note": o.note,
+        "headSha": o.head_sha,
+        "durationMs": o.duration_ms,
+        "costUsd": o.cost_usd(),
+        "notReviewed": o.not_reviewed,
+        "findings": o.findings.iter().map(|f| serde_json::json!({
+            "severity": f.severity.label().to_lowercase(),
+            "layer": if f.layer == Layer::Concept { "concept" } else { "line" },
+            "file": f.file, "line": f.line, "title": f.title, "body": f.body, "skill": f.skill,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn print_outcome(p: &Project, o: &ReviewOutcome) {
+    println!();
+    println!("{} — {}{}", p.name, o.status, o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default());
+    if let Some(plan) = &o.plan {
+        println!("plan: {} ({} unit(s)) — {}", plan.mode, plan.units.len(), plan.rationale);
+    }
+    let findings = o.sorted_findings();
+    if findings.is_empty() {
+        println!("no findings");
+    }
+    for f in findings {
+        println!(
+            "  [{}] {}  {}{}",
+            f.severity.label(),
+            f.title,
+            f.location(),
+            f.skill.as_ref().map(|s| format!("  [{s}]")).unwrap_or_default()
+        );
+        for line in f.body.lines() {
+            println!("      {line}");
+        }
+    }
+    if !o.not_reviewed.is_empty() {
+        println!("not reviewed: {}", o.not_reviewed.join(", "));
+    }
+    println!("cost ${:.2} · {}s · details in the dashboard (pnpm dashboard)", o.cost_usd(), o.duration_ms / 1000);
+}

@@ -1,0 +1,13 @@
+//! Shared core of the Diffy CLI and desktop app.
+//!
+//! - [`registry`]: the list of local repositories registered as projects.
+//! - [`engine`]: runs a review by driving the TypeScript engine (`tools/local-run --json`).
+//! - [`outcome`]: the review result as the engine prints it.
+
+pub mod engine;
+pub mod outcome;
+pub mod registry;
+
+pub use engine::{Engine, ReviewRequest};
+pub use outcome::{Finding, ReviewOutcome, Severity};
+pub use registry::{Project, Registry};
