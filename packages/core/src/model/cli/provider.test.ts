@@ -160,3 +160,18 @@ test("structured tells the CLI model to answer through the submit tool, never as
   assert.match(system, /call(ing)? the `submit` tool/i);
   assert.match(system, /not .*as text/i);
 });
+
+test("a CLI that exits without reading a large prompt on stdin is an error, not a crash", async () => {
+  const d: CliDriver = {
+    ...driver({}),
+    async invocation(i) {
+      const cwd = join(i.sessionDir, "run");
+      await mkdir(cwd, { recursive: true });
+      return { cmd: process.execPath, args: ["-e", "process.exit(4)"], env: {}, cwd, stdin: "x".repeat(4 * 1024 * 1024) };
+    },
+    parseUsage: () => null,
+  };
+  const r = await createCliProvider(d, opts()).runAgent(req);
+  assert.equal(r.stopReason, "error");
+  assert.match(r.error ?? "", /exited 4/);
+});

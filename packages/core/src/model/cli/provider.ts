@@ -83,6 +83,8 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
         stderr.push(...d.toString().split("\n").filter(Boolean));
         stderr.splice(0, Math.max(0, stderr.length - STDERR_TAIL));
       });
+      // A CLI that dies before reading its prompt makes the write fail (EPIPE); its exit code tells the story.
+      child.stdin.on("error", () => undefined);
       child.stdin.end(inv.stdin ?? "");
       // "exit", not "close": a grandchild that keeps the pipes open must not hold the session.
       const exited = new Promise<{ code: number | null; error?: string }>((resolve) => {
