@@ -40,8 +40,7 @@ GitHub ──webhook──▶ apps/server ──queue──▶ pipeline (package
 | `apps/server` | Webhook receiver, queue, feedback sync, dashboard |
 | `apps/dashboard` | Local web dashboard |
 | `tools/local-run` | Review any local branch without GitHub |
-| `tools/eval` | Score Diffy against the demo PRs |
-| `demo/` | Fake "Azulejo" shop with 7 PRs containing planted issues |
+| `tools/eval` | Score Diffy against a set of PRs with planted issues (the set, `demo/`, has been removed; add a new one to use it) |
 
 **Security.** Agents only have read-only tools confined to the checkout (no shell, no network, no `.git`). Everything from the PR — code, text, tool output, skills, other agents' output — is wrapped as untrusted data. The GitHub token never stays on disk and never reaches a model. Fork PRs are not reviewed.
 
@@ -59,7 +58,7 @@ Without GitHub:
 
 ```bash
 pnpm local-run --repo ../some-repo --base main --head my-branch
-pnpm eval --only 07-loyalty-feature     # scored demo run (spends tokens)
+pnpm eval --only <pr-id>              # scored benchmark run; needs a benchmark set in demo/ (spends tokens)
 pnpm dashboard
 ```
 

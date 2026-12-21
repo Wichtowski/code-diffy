@@ -12,7 +12,6 @@
     "dashboard": "pnpm -F @diffy/dashboard dev",
     "server": "pnpm -F @diffy/server dev",
     "eval": "pnpm -F @diffy/eval start",
-    "showcase": "pnpm -F @diffy/showcase start",
     "review-pr": "pnpm -F @diffy/server review-pr"
   },
   "devDependencies": {

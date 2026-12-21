@@ -115,21 +115,6 @@ importers:
         specifier: workspace:*
         version: link:../../packages/store-sqlite
 
-  tools/showcase:
-    dependencies:
-      '@diffy/core':
-        specifier: workspace:*
-        version: link:../../packages/core
-      '@diffy/dashboard':
-        specifier: workspace:*
-        version: link:../../apps/dashboard
-      '@diffy/store-sqlite':
-        specifier: workspace:*
-        version: link:../../packages/store-sqlite
-      playwright:
-        specifier: 1.65.1
-        version: 1.65.1
-
 packages:
 
   '@anthropic-ai/sdk@1.8.0':
@@ -533,16 +518,6 @@ packages:
         optional: true
       zod:
         optional: true
-
-  playwright-core@1.65.1:
-    resolution: {integrity: sha512-hqPpz7blSMPxWVdoeE1yiBSzXsKiVOd2k+kjCvmUywD2GPO2Dd9HfcWnq9NN0GHbNZDFgZ9JfBFr+X5/BLo0qw==}
-    engines: {node: '>=20'}
-    hasBin: true
-
-  playwright@1.65.1:
-    resolution: {integrity: sha512-vJ1FuoOrNwOKHUIVEvSt3jT1L+wjjDpwhwIstKtfvTh8XIG4FG4bIFuvNdMxi81LGfAhUgUZleVFaOLY4RIUUw==}
-    engines: {node: '>=20'}
-    hasBin: true
 
   smee-client@5.0.0:
     resolution: {integrity: sha512-OYL8xPr1Tc0iqGohTGqHO/qEvUrPktK0a2Qcb0Uuj+j4KLnH5bsOhOlmpnmdh4zgzL3OwTfodcmkg5fVgiMUHw==}
@@ -949,12 +924,6 @@ snapshots:
     optionalDependencies:
       undici: 7.30.2
       zod: 4.6.7
-
-  playwright-core@1.65.1: {}
-
-  playwright@1.65.1:
-    dependencies:
-      playwright-core: 1.65.1
 
   smee-client@5.0.0:
     dependencies:

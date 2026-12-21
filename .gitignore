@@ -4,4 +4,3 @@ dist/
 *.pem
 .env
 .superpowers/
-!demo/prs/*/files/dist/
