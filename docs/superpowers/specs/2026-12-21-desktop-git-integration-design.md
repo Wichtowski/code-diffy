@@ -4,7 +4,7 @@ Date: 2026-12-21. Status: approved for planning.
 
 ## Intent
 
-The Diffy desktop app (`rust/crates/diffy-app`, GPUI) today lists registered projects and runs a local Diffy review of `HEAD` against a base branch. That is all it knows. To check a PR, a branch or a CI run you still go to the browser or the terminal.
+The Diffy desktop app (`crates/diffy-app`, GPUI) today lists registered projects and runs a local Diffy review of `HEAD` against a base branch. That is all it knows. To check a PR, a branch or a CI run you still go to the browser or the terminal.
 
 This change makes each project a working Git and GitHub view: every open PR, every branch, the commit log and GitHub Actions runs, with links out to GitHub, live status for anything in progress, and one-click Diffy reviews of a PR or a branch. The goal is usability: fewer trips to the browser and the terminal.
 

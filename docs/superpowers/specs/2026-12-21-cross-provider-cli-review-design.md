@@ -33,7 +33,7 @@ Today the engine only calls the OpenAI and Anthropic APIs with API keys (`packag
 
 - Engine: TypeScript, `packages/core`. Provider names are a closed union today (`"openai" | "anthropic"` in `model/provider.ts`, `config.ts`; `usage.ts` has its own list); they widen.
 - Installed here: `claude` 2.1.353, `codex` 0.179.0, `copilot` 1.0.128, `devin` 3000.16.16. Each driver checks `--version` and fails with a clear message below its tested minimum.
-- Local entry point: `tools/local-run` (its `--json` output is what the Rust CLI and app read). The Rust side (`rust/crates/diffy-local`) passes flags through.
+- Local entry point: `tools/local-run` (its `--json` output is what the Rust CLI and app read). The Rust side (`crates/diffy-local`) passes flags through.
 - Sessions per CLI run one at a time by default (configurable); the pipeline's own parallelism (`maxConcurrentWorkers`) queues behind that.
 
 ## Approaches

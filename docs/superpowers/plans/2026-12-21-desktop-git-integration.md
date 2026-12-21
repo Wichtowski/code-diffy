@@ -21,7 +21,7 @@
 - Non-GitHub `origin` (or none): only Branches, Commits and Review tabs show.
 - One Diffy review at a time per project.
 - `projects.json` written by older builds (no `githubAccount`) must still load.
-- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean after every task. Run from `rust/`.
+- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean after every task. Run from the repo root.
 
 ## Review Focus
 
@@ -36,25 +36,25 @@
 ### Task 1: Baseline commit of the existing Rust workspace
 
 **Files:**
-- Commit: `rust/` (all), `.gitignore`
+- Commit: `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `rustfmt.toml`, `crates/` (all), `.gitignore`
 
 - [ ] **Step 1: Verify the workspace is green**
 
-Run: `cd rust && cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
+Run: `cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check`
 Expected: 6 tests pass, no warnings, no diff.
 
 - [ ] **Step 2: Commit**
 
 ```bash
-git add .gitignore rust/
+git add .gitignore Cargo.toml Cargo.lock rust-toolchain.toml rustfmt.toml crates/
 git commit -m "feat(rust): Diffy CLI and GPUI desktop app wrapping the local engine"
 ```
 
 ### Task 2: Local git queries (`git.rs`)
 
 **Files:**
-- Create: `rust/crates/diffy-local/src/git.rs`
-- Modify: `rust/crates/diffy-local/src/lib.rs` (add `pub mod git;`, re-export the types); `rust/Cargo.toml` and `rust/crates/diffy-local/Cargo.toml` (workspace dep `chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }`)
+- Create: `crates/diffy-local/src/git.rs`
+- Modify: `crates/diffy-local/src/lib.rs` (add `pub mod git;`, re-export the types); `Cargo.toml` and `crates/diffy-local/Cargo.toml` (workspace dep `chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }`)
 
 **Interfaces:**
 - Produces:
@@ -105,15 +105,15 @@ Read branches with one `git for-each-ref --format=%(refname)%00%(objectname)%00%
 - [ ] **Step 5: Commit**
 
 ```bash
-git add rust/Cargo.toml rust/Cargo.lock rust/crates/diffy-local
+git add Cargo.toml Cargo.lock crates/diffy-local
 git commit -m "feat(diffy-local): local git queries for branches, log, slug and switch"
 ```
 
 ### Task 3: GitHub data via `gh` (`github.rs`)
 
 **Files:**
-- Create: `rust/crates/diffy-local/src/github.rs`; fixtures `rust/crates/diffy-local/tests/fixtures/{pr_list,pr_view,pr_checks,run_list,auth_status}.json` (hand-written, synthetic values, using the field lists below)
-- Modify: `rust/crates/diffy-local/src/lib.rs`
+- Create: `crates/diffy-local/src/github.rs`; fixtures `crates/diffy-local/tests/fixtures/{pr_list,pr_view,pr_checks,run_list,auth_status}.json` (hand-written, synthetic values, using the field lists below)
+- Modify: `crates/diffy-local/src/lib.rs`
 
 **Interfaces:**
 - Consumes: `chrono::DateTime<Utc>` (Task 2).
@@ -167,14 +167,14 @@ Commands (with `--repo <slug>` where applicable; child env `GH_TOKEN=<gh auth to
 - [ ] **Step 6: Commit**
 
 ```bash
-git add rust/crates/diffy-local
+git add crates/diffy-local
 git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the gh CLI"
 ```
 
 ### Task 4: Account per project
 
 **Files:**
-- Modify: `rust/crates/diffy-local/src/registry.rs` (`Project`), `rust/crates/diffy-local/src/github.rs`
+- Modify: `crates/diffy-local/src/registry.rs` (`Project`), `crates/diffy-local/src/github.rs`
 
 **Interfaces:**
 - Consumes: `GitHub` (Task 3).
@@ -201,7 +201,7 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 ### Task 5: Split the app, add tabs and animated widgets
 
 **Files:**
-- Modify: `rust/crates/diffy-app/src/main.rs` (keeps only `mod` lines and `main()`), `rust/crates/diffy-app/Cargo.toml` (add `chrono.workspace = true`)
+- Modify: `crates/diffy-app/src/main.rs` (keeps only `mod` lines and `main()`), `crates/diffy-app/Cargo.toml` (add `chrono.workspace = true`)
 - Create: `src/app.rs` (`DiffyApp`, state, actions, `Render`), `src/widgets.rs` (palette consts, `button`, `badge`, `spinner`, `pulse_dot`, `relative_time`, `duration`), `src/views/mod.rs`, `src/views/review.rs` (today's review body, moved unchanged)
 
 **Interfaces:**
@@ -227,13 +227,13 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 - [ ] **Step 3: Move the code into the new files; add `Tab`, the tab bar and the widgets; show `spinner` in place of the static "Reviewing…" text**
 - [ ] **Step 4: Run** — `cargo test -p diffy-app && cargo clippy --all-targets -- -D warnings`; Expected: pass, clean.
 - [ ] **Step 5: Run the app** — `cargo run -p diffy-app`; Expected: same behaviour as before on the Review tab, with an animated spinner while reviewing.
-- [ ] **Step 6: Commit** — `git add rust/crates/diffy-app && git commit -m "refactor(diffy-app): split into modules, add tabs and animated widgets"`
+- [ ] **Step 6: Commit** — `git add crates/diffy-app && git commit -m "refactor(diffy-app): split into modules, add tabs and animated widgets"`
 
 ### Task 6: Snapshots, refresh loop and Diffy results per head
 
 **Files:**
-- Create: `rust/crates/diffy-app/src/snapshot.rs`
-- Modify: `rust/crates/diffy-app/src/app.rs`
+- Create: `crates/diffy-app/src/snapshot.rs`
+- Modify: `crates/diffy-app/src/app.rs`
 
 **Interfaces:**
 - Consumes: `git::{branches, log, is_dirty, origin_slug}`, `GitHub`, `GhCli`, `detect_account`, `Registry::set_github_account`, `Run` (existing enum).
@@ -268,12 +268,12 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 - [ ] **Step 3: Implement `snapshot.rs` and wire the ticker and the new run storage into `app.rs`**
 - [ ] **Step 4: Run** — `cargo test -p diffy-app && cargo clippy --all-targets -- -D warnings`; Expected: pass, clean.
 - [ ] **Step 5: Run the app** — `cargo run -p diffy-app` with this repo registered; Expected: no freezes; with network off, Review still works and no banner appears; "updated Ns ago" ticks.
-- [ ] **Step 6: Commit** — `git add rust/crates/diffy-app && git commit -m "feat(diffy-app): background snapshots with adaptive refresh"`
+- [ ] **Step 6: Commit** — `git add crates/diffy-app && git commit -m "feat(diffy-app): background snapshots with adaptive refresh"`
 
 ### Task 7: Branches and Commits tabs
 
 **Files:**
-- Create: `rust/crates/diffy-app/src/views/branches.rs`, `src/views/commits.rs`
+- Create: `crates/diffy-app/src/views/branches.rs`, `src/views/commits.rs`
 - Modify: `src/app.rs` (tab dispatch, `checkout_branch`, `review_branch`, `commits_branch: Option<String>`)
 
 **Interfaces:**
@@ -286,12 +286,12 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 
 - [ ] **Step 1: Build and lint** — `cargo build -p diffy-app && cargo clippy --all-targets -- -D warnings`; Expected: clean.
 - [ ] **Step 2: Verify in the app** — this repo: Branches lists `feat/desktop-git-integration` (current, first), `m1a`, `main`, then `origin/*`; Commits shows the latest commit of the branch first and its SHA opens GitHub. A repo with no GitHub origin: only Branches, Commits, Review tabs; SHAs are plain text. With an untracked file, Check out is disabled with the tooltip.
-- [ ] **Step 3: Commit** — `git add rust/crates/diffy-app && git commit -m "feat(diffy-app): Branches and Commits tabs"`
+- [ ] **Step 3: Commit** — `git add crates/diffy-app && git commit -m "feat(diffy-app): Branches and Commits tabs"`
 
 ### Task 8: Pull requests tab, detail, PR review and checkout
 
 **Files:**
-- Create: `rust/crates/diffy-app/src/views/prs.rs`
+- Create: `crates/diffy-app/src/views/prs.rs`
 - Modify: `src/app.rs` (`selected_pr: Option<u64>`, `pr_details: HashMap<(String, u64), Result<PrDetail, String>>`, `review_pr`, `checkout_pr`, default tab rule from Task 5)
 
 **Interfaces:**
@@ -318,12 +318,12 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 - [ ] **Step 3: Implement `prs.rs` and the app actions**
 - [ ] **Step 4: Run** — `cargo test -p diffy-app && cargo clippy --all-targets -- -D warnings`; Expected: pass, clean.
 - [ ] **Step 5: Verify in the app** — needs a PR on Wichtowski/code-diffy: ask the user before pushing this branch or opening a draft PR. Expected: the PR shows within 30 s with the draft badge; detail lists commits and checks; Review shows a spinner in the row, then a summary; after a new push to the branch, the row shows "outdated"; Open on GitHub opens the browser; with a dirty tree Check out is disabled.
-- [ ] **Step 6: Commit** — `git add rust/crates/diffy-app && git commit -m "feat(diffy-app): Pull requests tab with detail, review and checkout"`
+- [ ] **Step 6: Commit** — `git add crates/diffy-app && git commit -m "feat(diffy-app): Pull requests tab with detail, review and checkout"`
 
 ### Task 9: Actions tab and sidebar activity
 
 **Files:**
-- Create: `rust/crates/diffy-app/src/views/actions.rs`
+- Create: `crates/diffy-app/src/views/actions.rs`
 - Modify: `src/app.rs` (sidebar, tab labels, ticker repaint), `src/views/mod.rs`
 
 **Interfaces:**
@@ -336,13 +336,13 @@ git commit -m "feat(diffy-local): read PRs, checks and workflow runs through the
 
 - [ ] **Step 1: Build and lint** — `cargo build -p diffy-app && cargo clippy --all-targets -- -D warnings`; Expected: clean.
 - [ ] **Step 2: Verify in the app** — while a workflow runs (code-diffy has none yet; ask the user before adding one, or use another registered repo that has Actions): spinner and ticking timer, pulsing sidebar dot, refresh every 5 s, back to 30 s after it completes; clicking opens the run. Idle: `top` shows the app near 0% CPU.
-- [ ] **Step 3: Commit** — `git add rust/crates/diffy-app && git commit -m "feat(diffy-app): Actions tab and live sidebar activity"`
+- [ ] **Step 3: Commit** — `git add crates/diffy-app && git commit -m "feat(diffy-app): Actions tab and live sidebar activity"`
 
 ### Task 10: Docs and final check
 
 **Files:**
-- Modify: `rust/README.md` (new "Tabs" section: what each tab shows, how the `gh` account is picked and changed in `projects.json`, refresh rates, read-only on GitHub)
+- Modify: `crates/README.md` (new "Tabs" section: what each tab shows, how the `gh` account is picked and changed in `projects.json`, refresh rates, read-only on GitHub)
 
 - [ ] **Step 1: Update the README**
-- [ ] **Step 2: Full check** — `cd rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`; Expected: clean and passing.
+- [ ] **Step 2: Full check** — `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`; Expected: clean and passing.
 - [ ] **Step 3: Commit** — `git commit -am "docs(rust): desktop app tabs and GitHub integration"`

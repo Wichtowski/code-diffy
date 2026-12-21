@@ -6,4 +6,4 @@ dist/
 .superpowers/
 
 # Rust
-rust/target/
+/target/

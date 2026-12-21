@@ -35,7 +35,7 @@ impl Engine {
     pub fn locate() -> Result<Self> {
         let root = match std::env::var_os("DIFFY_ROOT") {
             Some(r) => PathBuf::from(r),
-            None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
+            None => Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."),
         };
         Self::at(root)
     }

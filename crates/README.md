@@ -7,7 +7,6 @@ They drive the TypeScript engine in this repository (`pnpm local-run --json`). N
 ## Build
 
 ```sh
-cd rust
 cargo build --release            # binaries in target/release: diffy, diffy-app
 ```
 
