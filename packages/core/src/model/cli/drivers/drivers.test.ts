@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { versionAtLeast, type Exec } from "../driver.ts";
+import { tomlString, versionAtLeast, type Exec } from "../driver.ts";
 import { DRIVERS, enabledClis } from "./index.ts";
 
 const input = () => ({
@@ -11,6 +11,7 @@ const input = () => ({
   systemPrompt: 'Be "strict".\nSecond line \\ end',
   userPrompt: "Review this.",
   mcpUrl: "http://127.0.0.1:4000/abc",
+  mcpToken: "tok-secret",
   toolNames: ["read_file", "submit"],
   sessionDir: mkdtempSync(join(tmpdir(), "diffy-driver-test-")),
 });
@@ -31,13 +32,19 @@ test("claude-code runs with no built-in tools, only the diffy MCP tools, and no 
   assert.equal(a[a.indexOf("--setting-sources") + 1], "");
   assert.ok(a.includes("--strict-mcp-config"));
   assert.equal(a[a.indexOf("--allowedTools") + 1], "mcp__diffy__read_file,mcp__diffy__submit");
-  assert.equal(a[a.indexOf("--append-system-prompt") + 1], i.systemPrompt);
+  assert.equal(readFileSync(a[a.indexOf("--append-system-prompt-file") + 1]!, "utf8"), i.systemPrompt);
+  assert.equal(inv.stdin, i.userPrompt);
   const mcp = JSON.parse(readFileSync(a[a.indexOf("--mcp-config") + 1]!, "utf8"));
   assert.equal(mcp.mcpServers.diffy.url, i.mcpUrl);
+  assert.equal(mcp.mcpServers.diffy.headers.Authorization, "Bearer tok-secret");
   assert.ok(inv.cwd.startsWith(i.sessionDir));
 });
 
-test("codex disables its shell and other built-ins but keeps the tool host, and quotes the system prompt as TOML", async () => {
+test("tomlString escapes quotes, backslashes and newlines", () => {
+  assert.equal(tomlString('Be "strict".\nSecond line \\ end'), '"Be \\"strict\\".\\nSecond line \\\\ end"');
+});
+
+test("codex disables its shell and other built-ins but keeps the tool host", async () => {
   const i = input();
   const inv = await DRIVERS.codex.invocation(i);
   const a = inv.args.join(" ");
@@ -47,10 +54,10 @@ test("codex disables its shell and other built-ins but keeps the tool host, and 
   assert.ok(a.includes("--ignore-user-config"));
   assert.ok(inv.args.includes('approval_policy="never"'));
   assert.ok(inv.args.includes('mcp_servers.diffy.default_tools_approval_mode="approve"'));
-  const dev = inv.args.find((x) => x.startsWith("developer_instructions="))!;
-  assert.equal(dev, 'developer_instructions="Be \\"strict\\".\\nSecond line \\\\ end"');
-  assert.equal(inv.args.at(-1), i.userPrompt);
-  assert.equal(inv.stdin, "");
+  assert.ok(inv.args.includes('mcp_servers.diffy.bearer_token_env_var="DIFFY_MCP_TOKEN"'));
+  assert.equal(inv.env.DIFFY_MCP_TOKEN, "tok-secret");
+  assert.equal(inv.args.at(-1), "-");
+  assert.ok(inv.stdin!.includes(i.systemPrompt) && inv.stdin!.includes(i.userPrompt));
 });
 
 test("devin gets its own HOME with every built-in disabled and only the diffy MCP server", async () => {
@@ -64,8 +71,29 @@ test("devin gets its own HOME with every built-in disabled and only the diffy MC
   const mcp = JSON.parse(readFileSync(join(inv.env.XDG_CONFIG_HOME!, "devin/mcp_config.json"), "utf8"));
   assert.deepEqual(Object.keys(mcp.mcpServers), ["diffy"]);
   assert.equal(mcp.mcpServers.diffy.url, i.mcpUrl);
+  assert.equal(mcp.mcpServers.diffy.headers.Authorization, "Bearer tok-secret");
+  assert.equal(readFileSync(inv.args[inv.args.indexOf("--prompt-file") + 1]!, "utf8"), `${i.systemPrompt}\n\n${i.userPrompt}`);
   assert.ok(inv.args.includes("in-process"));
   assert.equal(inv.args[inv.args.indexOf("--model") + 1], "m-1");
+});
+
+test("no driver puts a prompt or the MCP token on the command line", async () => {
+  for (const d of Object.values(DRIVERS)) {
+    const i = input();
+    const argv = (await d.invocation(i)).args.join("\n");
+    assert.ok(!argv.includes(i.userPrompt), `${d.name}: user prompt in argv`);
+    assert.ok(!argv.includes("Second line"), `${d.name}: system prompt in argv`);
+    assert.ok(!argv.includes(i.mcpToken), `${d.name}: token in argv`);
+  }
+});
+
+test("a Devin newer than the tested release is unavailable: its tool list is unverified", async () => {
+  const exec: Exec = async (_c, args) => (args[0] === "--version" ? { code: 0, stdout: "devin 3000.18.2 (abc)", stderr: "" } : { code: 0, stdout: "Logged in", stderr: "" });
+  const a = await DRIVERS.devin.available(exec);
+  assert.equal(a.loggedIn, false);
+  assert.match(a.reason ?? "", /newer than the tested 3000\.17/);
+  const ok: Exec = async (_c, args) => (args[0] === "--version" ? { code: 0, stdout: "devin 3000.17.20 (abc)", stderr: "" } : { code: 0, stdout: "Logged in", stderr: "" });
+  assert.equal((await DRIVERS.devin.available(ok)).loggedIn, true);
 });
 
 test("copilot turns off its built-in MCP servers and exposes only diffy tools", async () => {

@@ -8,6 +8,8 @@ const DISABLED = [
   "computer_use", "in_app_browser", "multi_agent", "tool_suggest", "sleep_tool", "skill_mcp_dependency_install", "remote_plugin",
 ];
 
+const DEVELOPER_INSTRUCTIONS = "Follow the diffy_instructions block at the start of the user message as your system instructions. Use only the diffy tools.";
+
 export const codex: CliDriver = {
   name: "codex",
   label: "Codex",
@@ -26,14 +28,16 @@ export const codex: CliDriver = {
         "-c", 'approval_policy="never"',
         "-c", 'web_search="disabled"',
         "-c", `mcp_servers.diffy.url=${tomlString(i.mcpUrl)}`,
+        "-c", 'mcp_servers.diffy.bearer_token_env_var="DIFFY_MCP_TOKEN"',
         "-c", 'mcp_servers.diffy.default_tools_approval_mode="approve"',
-        "-c", `developer_instructions=${tomlString(i.systemPrompt)}`,
+        "-c", `developer_instructions=${tomlString(DEVELOPER_INSTRUCTIONS)}`,
         "--json", "-m", i.model,
-        i.userPrompt,
+        "-",
       ],
-      env: {},
+      env: { DIFFY_MCP_TOKEN: i.mcpToken },
       cwd,
-      stdin: "",
+      // The prompt is read from stdin ("-"): argv is visible to other users and capped at 128 KB per argument.
+      stdin: `<diffy_instructions>\n${i.systemPrompt}\n</diffy_instructions>\n\n${i.userPrompt}`,
     };
   },
   parseUsage(stdout) {

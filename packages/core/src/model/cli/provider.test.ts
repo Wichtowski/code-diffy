@@ -24,7 +24,7 @@ function driver(script: object): CliDriver {
       sessions.push(i.sessionDir);
       const cwd = join(i.sessionDir, "run");
       await mkdir(cwd, { recursive: true });
-      return { cmd: process.execPath, args: [AGENT, i.mcpUrl], env: { AGENT_SCRIPT: JSON.stringify(script) }, cwd };
+      return { cmd: process.execPath, args: [AGENT, i.mcpUrl], env: { AGENT_SCRIPT: JSON.stringify(script), DIFFY_MCP_TOKEN: i.mcpToken }, cwd };
     },
     parseUsage(stdout) {
       const u = JSON.parse(stdout.trim().split("\n")[0]!).usage;
@@ -99,4 +99,50 @@ test("structured returns the submitted object, and throws ModelError when nothin
   const ok = await createCliProvider(driver({ calls: [{ name: "submit", args: { answer: "y" } }] }), opts()).structured({ role: "brief", model: req.model, system: [], user: "u", schema });
   assert.deepEqual(ok.output, { answer: "y" });
   await assert.rejects(createCliProvider(driver({ calls: [] }), opts()).structured({ role: "brief", model: req.model, system: [], user: "u", schema }), ModelError);
+});
+
+test("the CLI gets a minimal environment: no API keys, tokens or Diffy settings", async () => {
+  const envFile = join(mkdtempSync(join(tmpdir(), "diffy-env-")), "env.json");
+  Object.assign(process.env, { OPENAI_API_KEY: "sk-test", GITHUB_TOKEN: "ghp-test", DIFFY_SECRET: "x" });
+  try {
+    await createCliProvider(driver({ calls: [{ name: "submit", args: { answer: "x" } }], envFile }), opts()).runAgent(req);
+  } finally {
+    for (const k of ["OPENAI_API_KEY", "GITHUB_TOKEN", "DIFFY_SECRET"]) delete process.env[k];
+  }
+  const seen = JSON.parse(readFileSync(envFile, "utf8"));
+  assert.equal(seen.OPENAI_API_KEY, null);
+  assert.equal(seen.GITHUB_TOKEN, null);
+  assert.equal(seen.DIFFY_SECRET, null);
+  assert.equal(seen.PATH, process.env.PATH);
+});
+
+test("an error carries a capped stderr tail with the bridge URL and token removed", async () => {
+  let leaked = "";
+  const d = driver({ calls: [], exitCode: 2 });
+  const inner = d.invocation.bind(d);
+  d.invocation = async (i) => {
+    leaked = i.mcpUrl;
+    const inv = await inner(i);
+    inv.env.AGENT_SCRIPT = JSON.stringify({ calls: [], exitCode: 2, stderr: `failed at ${i.mcpUrl} token ${i.mcpToken} ${"x".repeat(5000)}` });
+    return inv;
+  };
+  const r = await createCliProvider(d, opts()).runAgent(req);
+  assert.equal(r.stopReason, "error");
+  assert.ok(!r.error!.includes(leaked), "bridge URL leaked");
+  assert.ok(!r.error!.includes(new URL(leaked).pathname.slice(1)), "bridge path leaked");
+  assert.ok(r.error!.length <= 1200, `error is ${r.error!.length} chars`);
+});
+
+test("a session ends even when a grandchild keeps the CLI's output pipes open", async () => {
+  const orphanPidFile = join(mkdtempSync(join(tmpdir(), "diffy-orphan-")), "pid");
+  const t = Date.now();
+  try {
+    const r = await createCliProvider(driver({ calls: [], orphanPidFile }), opts()).runAgent(req);
+    assert.equal(r.stopReason, "error");
+    assert.ok(Date.now() - t < 8_000, `took ${Date.now() - t} ms`);
+  } finally {
+    try {
+      process.kill(Number(readFileSync(orphanPidFile, "utf8")), "SIGKILL");
+    } catch {}
+  }
 });

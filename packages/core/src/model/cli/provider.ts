@@ -10,7 +10,26 @@ import { DRIVERS } from "./drivers/index.ts";
 import { Semaphore } from "./semaphore.ts";
 
 const STDERR_TAIL = 20;
+const ERROR_MAX = 1000;
 const DEFAULT_TIMEOUT_MS = 15 * 60 * 1000;
+/** After a kill, how long to wait for the exit before giving up on the process and its pipes. */
+const REAP_MS = 2_000;
+
+/** Variables a CLI may see: what it needs to run, find its login and reach the network. Never API keys or tokens. */
+const ENV_ALLOW = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|TERM|TMPDIR|TZ|LC_\w+|XDG_\w+|(HTTPS?|NO|ALL)_PROXY|(https?|no|all)_proxy|SSL_CERT_(FILE|DIR)|NODE_EXTRA_CA_CERTS|CODEX_HOME|CLAUDE_CONFIG_DIR|COPILOT_HOME)$/;
+
+export function cliEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(base)) if (v !== undefined && ENV_ALLOW.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
+/** The last stderr lines for an error message, with the bridge's URL path and token removed and the length capped. */
+function errorTail(lines: string[], secrets: string[]): string {
+  let s = lines.join("\n");
+  for (const secret of secrets) s = s.split(secret).join("<redacted>");
+  return s.length > ERROR_MAX ? `…${s.slice(-ERROR_MAX)}` : s;
+}
 
 type Ending = "exited" | "submitted" | "over_budget" | "timeout";
 
@@ -43,11 +62,12 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
         systemPrompt: req.system.map((b) => b.text).join("\n\n"),
         userPrompt: req.user,
         mcpUrl: bridge.url,
+        mcpToken: bridge.token,
         toolNames: [...req.tools.map((t) => t.name), req.submit.name],
         sessionDir: dir,
       });
       // Own process group, so a kill also reaches anything the CLI started.
-      const child = spawn(inv.cmd, inv.args, { cwd: inv.cwd, env: { ...process.env, ...inv.env }, stdio: ["pipe", "pipe", "pipe"], detached: true });
+      const child = spawn(inv.cmd, inv.args, { cwd: inv.cwd, env: cliEnv(process.env, inv.env), stdio: ["pipe", "pipe", "pipe"], detached: true });
       const kill = () => {
         try {
           if (child.pid) process.kill(-child.pid, "SIGKILL");
@@ -56,14 +76,16 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
         }
       };
       child.stdout.on("data", (d) => (stdout += d));
+      const stdoutEnded = new Promise((r) => child.stdout.on("end", r));
       child.stderr.on("data", (d: Buffer) => {
         stderr.push(...d.toString().split("\n").filter(Boolean));
         stderr.splice(0, Math.max(0, stderr.length - STDERR_TAIL));
       });
       child.stdin.end(inv.stdin ?? "");
+      // "exit", not "close": a grandchild that keeps the pipes open must not hold the session.
       const exited = new Promise<{ code: number | null; error?: string }>((resolve) => {
         child.on("error", (e) => resolve({ code: null, error: e.message }));
-        child.on("close", (code) => resolve({ code }));
+        child.on("exit", (code) => resolve({ code }));
       });
 
       let timer: NodeJS.Timeout | undefined;
@@ -75,12 +97,17 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
       }
       clearTimeout(timer);
       kill();
-      const exit = await exited;
+      const reaped = new Promise<{ code: number | null; error?: string }>((r) => setTimeout(() => r({ code: null, error: "did not exit after kill" }), REAP_MS).unref());
+      const exit = await Promise.race([exited, reaped]);
+      // Let output already written arrive (usage is on stdout), but don't wait on pipes a grandchild holds.
+      await Promise.race([stdoutEnded, new Promise((r) => setTimeout(r, 500).unref())]);
+      child.stdout.destroy();
+      child.stderr.destroy();
 
       const { output } = bridge.state();
       if (output !== null) return { output, stopReason: "submitted", usage: usage() };
       if (ending === "timeout" || ending === "over_budget") return { output: null, stopReason: "max_turns", error: `${driver.label} ${ending === "timeout" ? "timed out" : "went over its turn budget"}`, usage: usage() };
-      const tail = stderr.join("\n");
+      const tail = errorTail(stderr, [new URL(bridge.url).pathname.slice(1), bridge.token]);
       if (exit.error) return { output: null, stopReason: "error", error: `${driver.label} could not start: ${exit.error}`, usage: usage() };
       if (exit.code !== 0) return { output: null, stopReason: "error", error: `${driver.label} exited ${exit.code}: ${tail}`, usage: usage() };
       return { output: null, stopReason: "error", error: `${driver.label} stopped without submitting${tail ? `: ${tail}` : ""}`, usage: usage() };

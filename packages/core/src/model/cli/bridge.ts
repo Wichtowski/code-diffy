@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -10,6 +10,8 @@ import { runToolSafely, type AgentRequest } from "../provider.ts";
 export type Bridge<T> = {
   /** `http://127.0.0.1:<port>/<64 hex chars>`: the only path that answers. */
   url: string;
+  /** Every request must carry `Authorization: Bearer <token>`; give it to the CLI outside its argv. */
+  token: string;
   /** Resolves when a submit is accepted. */
   submitted: Promise<void>;
   /** Resolves once the agent has made more than `maxTurns + 5` tool calls. */
@@ -28,6 +30,12 @@ const OVER_BUDGET_SLACK = 5;
  */
 export async function startBridge<T>(req: Pick<AgentRequest<T>, "tools" | "submit" | "beforeSubmit" | "maxTurns">): Promise<Bridge<T>> {
   const path = `/${randomBytes(32).toString("hex")}`;
+  const token = randomBytes(32).toString("hex");
+  const expected = Buffer.from(`Bearer ${token}`);
+  const authorized = (header: string | undefined) => {
+    const got = Buffer.from(header ?? "");
+    return got.length === expected.length && timingSafeEqual(got, expected);
+  };
   let output: T | null = null;
   let toolCalls = 0;
   let markSubmitted!: () => void;
@@ -72,6 +80,10 @@ export async function startBridge<T>(req: Pick<AgentRequest<T>, "tools" | "submi
       res.writeHead(404).end();
       return;
     }
+    if (!authorized(httpReq.headers.authorization)) {
+      res.writeHead(401).end();
+      return;
+    }
     try {
       let body = "";
       for await (const chunk of httpReq) body += chunk;
@@ -92,6 +104,7 @@ export async function startBridge<T>(req: Pick<AgentRequest<T>, "tools" | "submi
 
   return {
     url: `http://127.0.0.1:${port}${path}`,
+    token,
     submitted,
     overBudget,
     state: () => ({ output, toolCalls }),

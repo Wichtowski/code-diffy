@@ -11,6 +11,8 @@ export type InvocationInput = {
   systemPrompt: string;
   userPrompt: string;
   mcpUrl: string;
+  /** Bearer token for the MCP bridge: pass it in a file or env var, never in argv. */
+  mcpToken: string;
   /** Names of the MCP tools the session serves (the request's tools plus submit). */
   toolNames: string[];
   /** Empty temp dir owned by the provider; the driver may write config files into it. */
@@ -50,7 +52,7 @@ export function versionAtLeast(found: string, min: string): boolean {
 
 /** Shared availability check: `<cmd> --version` at or above the minimum, then the CLI's own login check. */
 export async function checkAvailable(
-  d: { name: CliName; label: string; minVersion: string; cmd: string },
+  d: { name: CliName; label: string; minVersion: string; cmd: string; maxTested?: string },
   exec: Exec,
   loggedIn: (exec: Exec) => Promise<boolean>,
 ): Promise<Availability> {
@@ -60,8 +62,17 @@ export async function checkAvailable(
   if (!version || !versionAtLeast(version, d.minVersion)) {
     return { name: d.name, installed: true, loggedIn: false, version, reason: `${d.label} ${version ?? "(unknown version)"} is older than the tested minimum ${d.minVersion}` };
   }
+  if (d.maxTested && !version.startsWith(`${d.maxTested}.`) && versionAtLeast(version, d.maxTested)) {
+    return { name: d.name, installed: true, loggedIn: false, version, reason: `${d.label} ${version} is newer than the tested ${d.maxTested}.x; its built-in tools are unverified, so it is not used until Diffy is updated` };
+  }
   if (!(await loggedIn(exec))) return { name: d.name, installed: true, loggedIn: false, version, reason: `${d.label} is not logged in` };
   return { name: d.name, installed: true, loggedIn: true, version };
+}
+
+/** Write a file only the current user can read (session dirs are 0700 already; this is belt and braces). */
+export async function writePrivate(path: string, content: string): Promise<void> {
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(path, content, { mode: 0o600 });
 }
 
 /** A TOML basic string, for `codex -c key=<value>`. */

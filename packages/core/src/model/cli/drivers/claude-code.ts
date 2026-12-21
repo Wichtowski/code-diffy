@@ -1,6 +1,6 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { checkAvailable, defaultExec, type CliDriver } from "../driver.ts";
+import { checkAvailable, defaultExec, writePrivate, type CliDriver } from "../driver.ts";
 
 export const claudeCode: CliDriver = {
   name: "claude-code",
@@ -18,23 +18,27 @@ export const claudeCode: CliDriver = {
   },
   async invocation(i) {
     const mcpFile = join(i.sessionDir, "mcp.json");
-    await writeFile(mcpFile, JSON.stringify({ mcpServers: { diffy: { type: "http", url: i.mcpUrl } } }));
+    await writePrivate(mcpFile, JSON.stringify({ mcpServers: { diffy: { type: "http", url: i.mcpUrl, headers: { Authorization: `Bearer ${i.mcpToken}` } } } }));
+    const systemFile = join(i.sessionDir, "system.txt");
+    await writePrivate(systemFile, i.systemPrompt);
     const cwd = join(i.sessionDir, "run");
     await mkdir(cwd, { recursive: true });
     return {
       cmd: "claude",
       args: [
-        "-p", i.userPrompt,
+        "-p",
         "--strict-mcp-config", "--mcp-config", mcpFile,
         "--tools", "",
         "--allowedTools", i.toolNames.map((t) => `mcp__diffy__${t}`).join(","),
-        "--append-system-prompt", i.systemPrompt,
+        "--append-system-prompt-file", systemFile,
         "--setting-sources", "",
         "--output-format", "json",
         "--model", i.model,
       ],
       env: {},
       cwd,
+      // Prompts go through stdin and files: argv is visible to other users and capped at 128 KB per argument.
+      stdin: i.userPrompt,
     };
   },
   parseUsage(stdout) {

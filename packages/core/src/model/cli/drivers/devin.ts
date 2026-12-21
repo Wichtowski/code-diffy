@@ -1,7 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { checkAvailable, defaultExec, type CliDriver } from "../driver.ts";
+import { checkAvailable, defaultExec, writePrivate, type CliDriver } from "../driver.ts";
 
 /** Every built-in tool seen in the spike; disabled and denied. */
 const BUILTINS = [
@@ -16,7 +16,9 @@ export const devin: CliDriver = {
   label: "Devin",
   minVersion: "3000.17.16",
   available(exec = defaultExec) {
-    return checkAvailable({ name: "devin", label: "Devin", minVersion: "3000.17.16", cmd: "devin" }, exec, async (x) => (await x("devin", ["auth", "status"])).code === 0);
+    // Devin has no deny-by-default switch (a "*" deny does not block its built-ins), so isolation
+    // rests on the BUILTINS list: a newer release may add tools, and is not used until re-tested.
+    return checkAvailable({ name: "devin", label: "Devin", minVersion: "3000.17.16", maxTested: "3000.17", cmd: "devin" }, exec, async (x) => (await x("devin", ["auth", "status"])).code === 0);
   },
   async invocation(i) {
     // Devin ignores per-run MCP config and loads the user's (and other tools') MCP servers, so it
@@ -24,11 +26,13 @@ export const devin: CliDriver = {
     const home = join(i.sessionDir, "home");
     const config = join(home, ".config");
     await mkdir(join(config, "devin"), { recursive: true });
-    await writeFile(
+    await writePrivate(
       join(config, "devin/config.json"),
       JSON.stringify({ version: 1, respect_workspace_trust: false, subagents_enabled: false, disabled_tools: BUILTINS, permissions: { allow: ["mcp__diffy__*"], deny: BUILTINS } }),
     );
-    await writeFile(join(config, "devin/mcp_config.json"), JSON.stringify({ mcpServers: { diffy: { transport: "http", url: i.mcpUrl } } }));
+    await writePrivate(join(config, "devin/mcp_config.json"), JSON.stringify({ mcpServers: { diffy: { transport: "http", url: i.mcpUrl, headers: { Authorization: `Bearer ${i.mcpToken}` } } } }));
+    const promptFile = join(i.sessionDir, "prompt.txt");
+    await writePrivate(promptFile, `${i.systemPrompt}\n\n${i.userPrompt}`);
     const cwd = join(i.sessionDir, "run");
     await mkdir(cwd, { recursive: true });
     return {
@@ -36,7 +40,7 @@ export const devin: CliDriver = {
       args: [
         "--process-model", "in-process", "--respect-workspace-trust", "false", "--permission-mode", "normal",
         "--model", i.model,
-        "-p", `${i.systemPrompt}\n\n${i.userPrompt}`,
+        "-p", "--prompt-file", promptFile,
       ],
       env: { HOME: home, XDG_CONFIG_HOME: config, XDG_DATA_HOME: process.env.XDG_DATA_HOME || join(homedir(), ".local/share") },
       cwd,
