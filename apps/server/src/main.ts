@@ -4,12 +4,18 @@ import { execFileSync } from "node:child_process";
 import { Webhooks } from "@octokit/webhooks";
 import { App } from "octokit";
 import SmeeClient from "smee-client";
-import { checkOpenAIModelsForKey, suggestOpenAIModels, createProviders, diffyPaths, loadConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
+import { cliProviderRefusal, checkOpenAIModelsForKey, suggestOpenAIModels, createProviders, diffyPaths, loadConfig, MODEL_ROLES, runPipeline, syncFeedback } from "@diffy/core";
 import { createDashboardHandler } from "@diffy/dashboard";
 import { createSqliteStore } from "@diffy/store-sqlite";
 import { createGithubAdapter, createGithubTokenAdapter } from "@diffy/vcs-github";
 import { handleEvent } from "./handler.ts";
 import { JobQueue } from "./queue.ts";
+
+const refusal = cliProviderRefusal(process.env);
+if (refusal) {
+  console.error(`[diffy] ${refusal}`);
+  process.exit(1);
+}
 
 const env = process.env;
 const need = (k: string) => env[k] || (console.error(`[diffy] missing env ${k} (see .env.example and docs/runbook-local.md)`), process.exit(1));

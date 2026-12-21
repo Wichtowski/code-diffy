@@ -2,7 +2,8 @@ import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
-import type { ProviderName } from "./model/provider.ts";
+import { CLI_NAMES, type CliName, type ProviderName } from "./model/provider.ts";
+import type { Reviewer } from "./model/route.ts";
 import type { SkillPack } from "./skills.ts";
 import type { PriceTable } from "./usage.ts";
 
@@ -89,7 +90,20 @@ export const KNOWN_PRICES: PriceTable = {
   "claude-opus-5-5": { input: 4, cachedInput: 0.2, output: 20 },
 };
 
-export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
+/** Role models for a CLI reviewer: small for analysis and small workers, medium for judgement, large for planning. CLIs take no effort. */
+function cliModels(r: Reviewer): Record<ModelRole, RoleModel> {
+  const m = (model: string): RoleModel => ({ provider: r.cli, model });
+  return {
+    analysis: m(r.models.small),
+    workerSmall: m(r.models.small),
+    workerMedium: m(r.models.medium),
+    brief: m(r.models.medium),
+    verify: m(r.models.medium),
+    orchestrator: m(r.models.large),
+  };
+}
+
+export function defaultConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): DiffyConfig {
   const provider: "openai" | "anthropic" = env.DIFFY_PROVIDER === "anthropic" ? "anthropic" : "openai";
   const d = TIER_DEFAULTS[provider];
   const small = env.DIFFY_MODEL_SMALL || env.DIFFY_OPENAI_SMALL_MODEL || d.small;
@@ -105,14 +119,16 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
     maxConcurrentWorkers: 4,
     maxAgentTurns: { worker: 30, lead: 40 },
     // small: cheap and parallel · medium: judgement on one unit · large: planning and merging.
-    models: {
-      analysis: { provider, model: small },
-      workerSmall: { provider, model: small },
-      workerMedium: { provider, model: medium, effort: "medium" },
-      brief: { provider, model: medium },
-      verify: { provider, model: medium, effort: "medium" },
-      orchestrator: { provider, model: large, effort: "high" },
-    },
+    models: reviewer
+      ? cliModels(reviewer)
+      : {
+          analysis: { provider, model: small },
+          workerSmall: { provider, model: small },
+          workerMedium: { provider, model: medium, effort: "medium" },
+          brief: { provider, model: medium },
+          verify: { provider, model: medium, effort: "medium" },
+          orchestrator: { provider, model: large, effort: "high" },
+        },
     contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
     budgetUsdPerMonth: 20,
     prices: { ...KNOWN_PRICES },
@@ -258,9 +274,17 @@ export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: s
 }
 
 /** The trusted base config (defaults plus env), with a warning for models that have no known price. */
-export function loadConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
-  const config = defaultConfig(env);
-  const unpriced = [...new Set(MODEL_ROLES.map((r) => config.models[r].model))].filter((m) => !config.prices[m]);
+export function loadConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): { config: DiffyConfig; warnings: string[] } {
+  const config = defaultConfig(env, reviewer);
+  const apiModels = MODEL_ROLES.map((r) => config.models[r]).filter((m) => !CLI_NAMES.includes(m.provider as CliName));
+  const unpriced = [...new Set(apiModels.map((m) => m.model))].filter((m) => !config.prices[m]);
   const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (add them to KNOWN_PRICES)`] : [];
   return { config, warnings };
+}
+
+/** The webhook server and review-pr run on API keys only: personal CLI subscriptions behind a shared server break the vendors' terms. */
+export function cliProviderRefusal(env: NodeJS.ProcessEnv): string | null {
+  const p = env.DIFFY_PROVIDER;
+  if (p !== "auto" && !CLI_NAMES.includes(p as CliName)) return null;
+  return `CLI reviewers are for local use only (personal subscriptions); set DIFFY_PROVIDER=openai or anthropic (got ${p})`;
 }

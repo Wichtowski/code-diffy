@@ -1,3 +1,5 @@
+import type { Authorship } from "./authorship.ts";
+import type { Reviewer } from "./model/route.ts";
 import { rm } from "node:fs/promises";
 import { minimatch } from "minimatch";
 import { join } from "node:path";
@@ -40,6 +42,9 @@ export type ReviewOutcome = {
   fromSha?: string;
   /** This run on the Diffy platform, when DIFFY_PUBLIC_URL is set. */
   runUrl?: string;
+  /** Local runs: which CLI and model family reviewed, and who wrote the change. */
+  reviewer?: Reviewer;
+  authorship?: Authorship;
 };
 
 export type ReviewJob = { projectId: string; installationId: number; prNumber: number; mode: "delta" | "full"; trigger: string };
