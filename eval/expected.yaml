@@ -1,0 +1,21 @@
+# Planted issues per case (eval/cases/<id>). Scored by tools/eval/src/score.ts: a finding matches
+# when it is in the file, within 3 lines of the range, and has the layer or one of the keywords.
+- id: missing-await
+  expected:
+    - { layer: line, file: src/orders/service.ts, lineRange: [29, 29], keywords: [await, promise, save, unhandled] }
+  maxFalsePositives: 1
+- id: sql-injection
+  expected:
+    - { layer: line, file: src/orders/repository.ts, lineRange: [24, 24], keywords: [injection, interpolat, parameter, sql] }
+  maxFalsePositives: 1
+- id: off-by-one
+  expected:
+    - { layer: line, file: src/util/paginate.ts, lineRange: [6, 7], keywords: [off-by-one, last item, length - 1, drop, miss] }
+  maxFalsePositives: 1
+- id: bypass-repository
+  expected:
+    - { layer: concept, file: src/orders/service.ts, lineRange: [26, 28], keywords: [repository, adr, db directly, data access] }
+  maxFalsePositives: 1
+- id: clean-refactor
+  expected: []
+  maxFalsePositives: 0

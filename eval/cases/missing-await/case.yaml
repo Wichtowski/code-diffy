@@ -1,0 +1,6 @@
+# Planted: markShipped calls the async repo.save without await (service.ts), so the order is
+# returned before it is saved and a failed save is an unhandled rejection.
+message: |
+  feat(orders): ship orders
+
+  Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>

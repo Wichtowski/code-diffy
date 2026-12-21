@@ -1,0 +1,5 @@
+# Planted (concept): openOrderCount queries db directly from the service (service.ts),
+# against ADR-0001 (data access goes through repositories).
+message: |
+  feat(orders): count a customer's open orders
+author: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>
