@@ -211,9 +211,13 @@ mod tests {
     #[test]
     fn cost_label_says_subscription_for_cli_runs() {
         assert_eq!(with_reviewer(false, true).cost_label(), "subscription");
-        let api: ReviewOutcome = serde_json::from_str(r#"{"status":"posted","usage":[{"model":"m","costUsd":0.25},{"model":"m","costUsd":0.5}]}"#).unwrap();
+        let api: ReviewOutcome =
+            serde_json::from_str(r#"{"status":"posted","usage":[{"model":"m","costUsd":0.25},{"model":"m","costUsd":0.5}]}"#).unwrap();
         assert_eq!(api.cost_label(), "$0.75");
-        let mixed: ReviewOutcome = serde_json::from_str(r#"{"status":"posted","usage":[{"model":"m","costUsd":0.4},{"model":"x","costUsd":0,"billing":"subscription"}]}"#).unwrap();
+        let mixed: ReviewOutcome = serde_json::from_str(
+            r#"{"status":"posted","usage":[{"model":"m","costUsd":0.4},{"model":"x","costUsd":0,"billing":"subscription"}]}"#,
+        )
+        .unwrap();
         assert_eq!(mixed.cost_label(), "$0.40 + subscription");
     }
 

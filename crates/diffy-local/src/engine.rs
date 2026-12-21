@@ -32,12 +32,26 @@ pub struct ReviewRequest {
 
 impl ReviewRequest {
     pub fn for_project(p: &Project) -> Self {
-        Self { repo: p.path.clone(), base: p.base.clone(), head: "HEAD".into(), reviewer: None, written_with: None, project_written_with: p.written_with.clone() }
+        Self {
+            repo: p.path.clone(),
+            base: p.base.clone(),
+            head: "HEAD".into(),
+            reviewer: None,
+            written_with: None,
+            project_written_with: p.written_with.clone(),
+        }
     }
 
     /// Arguments for `local-run` (after `--json`).
     pub fn args(&self) -> Vec<String> {
-        let mut a = vec!["--repo".into(), self.repo.to_string_lossy().into_owned(), "--base".into(), self.base.clone(), "--head".into(), self.head.clone()];
+        let mut a = vec![
+            "--repo".into(),
+            self.repo.to_string_lossy().into_owned(),
+            "--base".into(),
+            self.base.clone(),
+            "--head".into(),
+            self.head.clone(),
+        ];
         if let Some(r) = &self.reviewer {
             a.extend(["--reviewer".into(), r.clone()]);
         }
@@ -134,7 +148,8 @@ fn parse_authorship(stdout: &str) -> Result<Authorship> {
     struct Wrapper {
         authorship: Authorship,
     }
-    let line = stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).with_context(|| format!("no authorship JSON in:\n{stdout}"))?;
+    let line =
+        stdout.lines().rev().find(|l| l.trim_start().starts_with('{')).with_context(|| format!("no authorship JSON in:\n{stdout}"))?;
     Ok(serde_json::from_str::<Wrapper>(line).context("unexpected authorship JSON")?.authorship)
 }
 
@@ -160,7 +175,14 @@ mod tests {
 
     #[test]
     fn request_flags_only_when_set() {
-        let mut r = ReviewRequest { repo: "/r".into(), base: "main".into(), head: "HEAD".into(), reviewer: None, written_with: None, project_written_with: None };
+        let mut r = ReviewRequest {
+            repo: "/r".into(),
+            base: "main".into(),
+            head: "HEAD".into(),
+            reviewer: None,
+            written_with: None,
+            project_written_with: None,
+        };
         let a = r.args();
         assert_eq!(a, vec!["--repo", "/r", "--base", "main", "--head", "HEAD"]);
         r.reviewer = Some("codex".into());
@@ -172,7 +194,9 @@ mod tests {
 
     #[test]
     fn parses_authorship_json() {
-        let a = parse_authorship("noise\n{\"authorship\":{\"families\":[\"openai\"],\"models\":[],\"source\":\"project\",\"evidence\":[]}}\n").unwrap();
+        let a =
+            parse_authorship("noise\n{\"authorship\":{\"families\":[\"openai\"],\"models\":[],\"source\":\"project\",\"evidence\":[]}}\n")
+                .unwrap();
         assert_eq!(a.source, "project");
         assert_eq!(a.families, vec!["openai".to_string()]);
     }

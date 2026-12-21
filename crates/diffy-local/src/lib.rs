@@ -9,5 +9,5 @@ pub mod outcome;
 pub mod registry;
 
 pub use engine::{Engine, ReviewRequest};
-pub use outcome::{Authorship, Finding, Reviewer, ReviewOutcome, Severity};
+pub use outcome::{Authorship, Finding, ReviewOutcome, Reviewer, Severity};
 pub use registry::{Project, Registry};
