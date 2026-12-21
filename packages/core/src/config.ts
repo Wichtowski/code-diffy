@@ -206,6 +206,11 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     const wanted = repo.models?.[role];
     if (!wanted) continue;
     const current = org.models[role];
+    // The provider decides who reviews (and, for local CLIs, which model family); only the org sets it.
+    if (wanted.provider !== current.provider) {
+      errors.push(`models.${role}: provider ${wanted.provider} differs from the org's ${current.provider}; keeping ${current.model}`);
+      continue;
+    }
     const sameModel = wanted.model === current.model && wanted.provider === current.provider;
     if (!sameModel && !isCheaper(org.prices, wanted.model, current.model)) {
       errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
