@@ -93,8 +93,9 @@ pub trait GitHub: Send + Sync {
     fn can_read(&self, account: &str, slug: &str) -> bool;
     fn prs(&self, account: &str, slug: &str) -> Result<Vec<PullRequest>, GhError>;
     fn pr_detail(&self, account: &str, slug: &str, number: u64) -> Result<PrDetail, GhError>;
-    /// `gh pr checkout`; refused when the working tree has uncommitted changes.
-    fn checkout_pr(&self, account: &str, repo: &Path, number: u64) -> Result<(), GhError>;
+    /// `gh pr checkout` of PR `number` in `slug` into the clone at `repo`, with git hooks off (the
+    /// PR's code may define them). Refused when the working tree has uncommitted changes.
+    fn checkout_pr(&self, account: &str, slug: &str, repo: &Path, number: u64) -> Result<(), GhError>;
 }
 
 /// The first account that can read `slug`, trying the one named like the slug's owner first.
@@ -264,8 +265,18 @@ impl GhCli {
     }
 
     fn spawn(&self, args: &[&str], token: Option<&str>, dir: Option<&Path>) -> Result<Output, GhError> {
+        self.spawn_with(args, token, dir, &[])
+    }
+
+    fn spawn_with(&self, args: &[&str], token: Option<&str>, dir: Option<&Path>, env: &[(&str, &str)]) -> Result<Output, GhError> {
         let mut cmd = Command::new(&self.program);
-        cmd.args(args).env("GH_PROMPT_DISABLED", "1").env("GH_NO_UPDATE_NOTIFIER", "1").env_remove("GITHUB_TOKEN");
+        cmd.envs(env.iter().copied());
+        cmd.args(args)
+            .env("GH_PROMPT_DISABLED", "1")
+            .env("GH_NO_UPDATE_NOTIFIER", "1")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GH_REPO")
+            .env_remove("GH_HOST");
         if let Some(t) = token {
             cmd.env("GH_TOKEN", t);
         }
@@ -325,13 +336,19 @@ impl GitHub for GhCli {
         parse_pr_detail(&view, &checks)
     }
 
-    fn checkout_pr(&self, account: &str, repo: &Path, number: u64) -> Result<(), GhError> {
+    fn checkout_pr(&self, account: &str, slug: &str, repo: &Path, number: u64) -> Result<(), GhError> {
         match crate::git::is_dirty(repo) {
             Ok(false) => {}
             Ok(true) => return Err(GhError::Other(format!("{} has uncommitted changes: commit or stash them first", repo.display()))),
             Err(e) => return Err(GhError::Other(e.to_string())),
         }
-        let out = self.spawn(&["pr", "checkout", &number.to_string()], Some(&self.token(account)?), Some(repo))?;
+        let hooks_off = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", "/dev/null")];
+        let out = self.spawn_with(
+            &["pr", "checkout", &number.to_string(), &format!("--repo={slug}")],
+            Some(&self.token(account)?),
+            Some(repo),
+            &hooks_off,
+        )?;
         if !out.status.success() {
             return Err(classify(String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -433,8 +450,37 @@ mod tests {
         let t = tempfile::TempDir::new().unwrap();
         assert!(std::process::Command::new("git").args(["init", "-q"]).arg(t.path()).status().unwrap().success());
         std::fs::write(t.path().join("x"), "1").unwrap();
-        let e = GhCli::with_program("definitely-not-gh-xyz").checkout_pr("a", t.path(), 1).unwrap_err();
+        let e = GhCli::with_program("definitely-not-gh-xyz").checkout_pr("a", "o/r", t.path(), 1).unwrap_err();
         assert!(e.to_string().contains("uncommitted changes"), "{e}");
+    }
+
+    /// A stand-in `gh` that prints a token for `auth token` and records argv and env for anything else.
+    fn recording_gh(dir: &Path) -> GhCli {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("gh");
+        let out = dir.join("out");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nif [ \"$1\" = auth ]; then echo tok; exit 0; fi\necho \"$@\" > {0}.args\nenv > {0}.env\n", out.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        GhCli::with_program(script.to_str().unwrap())
+    }
+
+    #[test]
+    fn checkout_names_the_repo_and_disables_hooks() {
+        let t = tempfile::TempDir::new().unwrap();
+        let repo = t.path().join("r");
+        assert!(std::process::Command::new("git").args(["init", "-q"]).arg(&repo).status().unwrap().success());
+        recording_gh(t.path()).checkout_pr("a", "o/r", &repo, 7).unwrap();
+        let args = std::fs::read_to_string(t.path().join("out.args")).unwrap();
+        assert_eq!(args.trim(), "pr checkout 7 --repo=o/r");
+        let env = std::fs::read_to_string(t.path().join("out.env")).unwrap();
+        assert!(env.contains("GIT_CONFIG_KEY_0=core.hooksPath\n"), "{env}");
+        assert!(env.contains("GIT_CONFIG_VALUE_0=/dev/null\n"));
+        assert!(env.contains("GIT_CONFIG_COUNT=1\n"));
+        assert!(!env.lines().any(|l| l.starts_with("GH_REPO=") || l.starts_with("GH_HOST=")));
     }
 
     struct FakeGh {
@@ -464,7 +510,7 @@ mod tests {
         fn pr_detail(&self, _: &str, _: &str, _: u64) -> Result<PrDetail, GhError> {
             Err(GhError::NoAccess)
         }
-        fn checkout_pr(&self, _: &str, _: &Path, _: u64) -> Result<(), GhError> {
+        fn checkout_pr(&self, _: &str, _: &str, _: &Path, _: u64) -> Result<(), GhError> {
             Ok(())
         }
     }
