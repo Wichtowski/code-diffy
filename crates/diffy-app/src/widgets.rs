@@ -1,7 +1,10 @@
 //! Palette and small shared widgets.
 
 use chrono::{DateTime, Utc};
-use gpui::{Div, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful, Styled, div, rgb};
+use gpui::{
+    AnyView, App, AppContext, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, Styled,
+    Window, div, rgb,
+};
 
 // Palette (dark).
 pub const BG: u32 = 0x1e1e2e;
@@ -30,14 +33,39 @@ pub fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, pr
         .child(label.into())
 }
 
+/// A button that does nothing; pair it with a tooltip saying why.
+pub fn disabled_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id).px_3().py_1().rounded_md().whitespace_nowrap().bg(rgb(PANEL)).text_color(rgb(MUTED)).child(label.into())
+}
+
+pub struct TextTooltip(SharedString);
+
+impl Render for TextTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(SURFACE))
+            .text_xs()
+            .text_color(rgb(TEXT))
+            .child(self.0.clone())
+    }
+}
+
+/// For `.tooltip(...)`: a plain text tooltip.
+pub fn text_tooltip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView {
+    move |_, cx| cx.new(|_| TextTooltip(text.into())).into()
+}
+
 /// A small rounded label, e.g. "draft" or "approved".
-#[expect(dead_code, reason = "PR tab, Task 8")]
 pub fn badge(label: impl Into<SharedString>, color: Hsla) -> Div {
     div().text_xs().px_2().rounded_sm().border_1().border_color(color).text_color(color).child(label.into())
 }
 
 /// "now" under a minute, then "5m", "3h", "2d" (under a week), then "12 Dec".
-#[cfg_attr(not(test), expect(dead_code, reason = "Branches and PR tabs, Tasks 7-8"))]
 pub fn relative_time(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
     let secs = (now - t).num_seconds();
     match secs {

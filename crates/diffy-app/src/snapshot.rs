@@ -10,7 +10,6 @@ use diffy_local::github::{CheckState, GhError, GitHub, PullRequest, detect_accou
 use crate::app::Run;
 
 #[derive(Debug, Clone)]
-#[expect(dead_code, reason = "branches and dirty feed the Branches tab, Task 7")]
 pub struct LocalData {
     pub branches: Vec<Branch>,
     pub dirty: bool,

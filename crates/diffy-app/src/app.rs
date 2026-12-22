@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use diffy_local::git;
+use diffy_local::git::{self, Branch};
 use diffy_local::github::{GhCli, GitHub};
 use diffy_local::registry::branches;
 use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
@@ -264,6 +264,11 @@ impl DiffyApp {
 
     /// Run review: first ask the engine who wrote the change; if nobody can tell, ask the user.
     fn start_review(&mut self, cx: &mut Context<Self>) {
+        self.review_rev("HEAD".into(), cx);
+    }
+
+    /// Review `rev` (a branch name or "HEAD") against the project's base; progress shows on the Review tab.
+    pub(crate) fn review_rev(&mut self, rev: String, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else { return };
         if self.is_reviewing(&project.name) {
             return;
@@ -279,12 +284,13 @@ impl DiffyApp {
         self.author_prompt = None;
         self.detecting.insert(project.name.clone());
         cx.notify();
-        let req = ReviewRequest::for_project(&project);
+        self.tab = Tab::Review;
+        let req = ReviewRequest { head: rev, ..ReviewRequest::for_project(&project) };
         let name = project.name.clone();
         run_in_background(
             cx,
             move || {
-                let head = git::rev_parse(&req.repo, "HEAD").map_err(|e| format!("{e:#}"));
+                let head = git::rev_parse(&req.repo, &req.head).map_err(|e| format!("{e:#}"));
                 (head, engine.detect_authors(&req).map_err(|e| format!("{e:#}")))
             },
             move |app, (head, detected), cx| {
@@ -305,6 +311,26 @@ impl DiffyApp {
                     // Detection failing must not block the review: the engine detects again itself.
                     _ => app.launch_review(name, head, None, cx),
                 }
+            },
+        );
+    }
+
+    /// Switch the working tree to `b` off the UI thread, then refresh.
+    pub(crate) fn checkout_branch(&mut self, b: Branch, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else { return };
+        if self.is_reviewing(&project.name) {
+            return;
+        }
+        let name = project.name.clone();
+        run_in_background(
+            cx,
+            move || git::switch(&project.path, &b).map_err(|e| format!("{e:#}")),
+            move |app, r, cx| {
+                if let Err(e) = r {
+                    app.error = Some(e);
+                }
+                app.snapshots.entry(name).or_default().fetched_at = None;
+                cx.notify();
             },
         );
     }
@@ -481,7 +507,7 @@ impl DiffyApp {
         let tabs = self.render_tabs(&project.name, &tabs_available, tab, cx);
         let body = match tab {
             Tab::Review => self.render_review(&project, cx),
-            Tab::Branches => placeholder("Branches are not loaded yet."),
+            Tab::Branches => self.render_branches(&project, cx),
             Tab::PullRequests => match snap.and_then(|s| s.github.as_ref()) {
                 Some(Err(e)) => placeholder(e.clone()),
                 _ => placeholder("Pull requests are not loaded yet."),
