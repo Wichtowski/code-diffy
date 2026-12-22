@@ -122,12 +122,18 @@ pub fn fetch(repo: &Path, refspec: &str) -> Result<()> {
     Ok(())
 }
 
+/// Env that turns git hooks off. A branch or PR can carry hook scripts (with `core.hooksPath` set to a
+/// tracked directory), so no git process Diffy starts in a user's clone may run them.
+pub(crate) const HOOKS_OFF: [(&str, &str); 3] =
+    [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", "/dev/null")];
+
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
+        .envs(HOOKS_OFF)
         .output()
         .context("running git (is it installed?)")?;
     if !out.status.success() {
@@ -251,6 +257,26 @@ mod tests {
         let main = branches(&clone, "main").unwrap().into_iter().find(|b| b.name == "origin/main").unwrap();
         assert_eq!(main.last.subject, "c5");
         assert!(fetch(&clone, "no-such-branch").is_err());
+    }
+
+    #[test]
+    fn switch_never_runs_hooks_from_the_branch() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir) = repo();
+        let canary = t.path().join("hook-ran");
+        git(&dir, &["switch", "-q", "-c", "evil"]);
+        std::fs::create_dir(dir.join(".hooks")).unwrap();
+        let hook = dir.join(".hooks/post-checkout");
+        std::fs::write(&hook, format!("#!/bin/sh\ntouch {}\n", canary.display())).unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&dir, &["add", "."]);
+        commit(&dir, "add hook");
+        git(&dir, &["switch", "-q", "main"]);
+        git(&dir, &["config", "core.hooksPath", ".hooks"]);
+        let evil = branches(&dir, "main").unwrap().into_iter().find(|b| b.name == "evil").unwrap();
+        switch(&dir, &evil).unwrap();
+        assert!(dir.join(".hooks/post-checkout").exists());
+        assert!(!canary.exists(), "the branch's post-checkout hook ran");
     }
 
     #[test]

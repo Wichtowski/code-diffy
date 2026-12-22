@@ -342,12 +342,11 @@ impl GitHub for GhCli {
             Ok(true) => return Err(GhError::Other(format!("{} has uncommitted changes: commit or stash them first", repo.display()))),
             Err(e) => return Err(GhError::Other(e.to_string())),
         }
-        let hooks_off = [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", "/dev/null")];
         let out = self.spawn_with(
             &["pr", "checkout", &number.to_string(), &format!("--repo={slug}")],
             Some(&self.token(account)?),
             Some(repo),
-            &hooks_off,
+            &crate::git::HOOKS_OFF,
         )?;
         if !out.status.success() {
             return Err(classify(String::from_utf8_lossy(&out.stderr).trim()));
