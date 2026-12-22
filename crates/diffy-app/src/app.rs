@@ -1,9 +1,11 @@
 //! App state, actions and the window layout; each tab renders from `views`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use diffy_local::git;
+use diffy_local::github::{GhCli, GitHub};
 use diffy_local::registry::branches;
 use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
 use gpui::{
@@ -11,6 +13,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px, rgb,
 };
 
+use crate::snapshot::{Snapshot, load_github, load_local, next_interval};
 use crate::views::{Tab, available_tabs};
 use crate::widgets::*;
 
@@ -18,12 +21,7 @@ use crate::widgets::*;
 const LOG_LINES: usize = 12;
 
 pub(crate) enum Run {
-    /// Asking the engine who wrote the change (no model calls; a second or two).
-    Detecting,
-    Running {
-        started: Instant,
-        log: Arc<Mutex<Vec<String>>>,
-    },
+    Running { started: Instant, log: Arc<Mutex<Vec<String>>> },
     Done(Box<ReviewOutcome>),
     Failed(String),
 }
@@ -33,7 +31,13 @@ pub(crate) struct DiffyApp {
     pub(crate) engine: Result<Engine, String>,
     pub(crate) selected: Option<String>,
     /// Latest run per project name.
-    pub(crate) runs: HashMap<String, Run>,
+    pub(crate) runs: HashMap<(String, String), Run>,
+    /// Head SHA of each project's latest review (the Review tab shows that run).
+    pub(crate) latest_by_project: HashMap<String, String>,
+    /// Projects asking the engine who wrote the change (no model calls; a second or two).
+    pub(crate) detecting: HashSet<String>,
+    pub(crate) snapshots: HashMap<String, Snapshot>,
+    pub(crate) gh: Arc<dyn GitHub>,
     /// Branches offered while the base picker is open.
     pub(crate) base_picker: Option<Vec<String>>,
     /// Commits carry no AI markers: ask who wrote the change before reviewing this project.
@@ -44,6 +48,8 @@ pub(crate) struct DiffyApp {
 
 pub(crate) struct AuthorPrompt {
     pub(crate) project: String,
+    /// The commit detection ran on; the review is filed under it.
+    pub(crate) head: String,
     pub(crate) remember: bool,
 }
 
@@ -66,6 +72,10 @@ impl DiffyApp {
             engine: Engine::locate().map_err(|e| format!("{e:#}")),
             selected,
             runs: HashMap::new(),
+            latest_by_project: HashMap::new(),
+            detecting: HashSet::new(),
+            snapshots: HashMap::new(),
+            gh: Arc::new(GhCli::default()),
             base_picker: None,
             author_prompt: None,
             error,
@@ -91,6 +101,83 @@ impl DiffyApp {
 
     fn selected_project(&self) -> Option<Project> {
         self.selected.as_ref().and_then(|n| self.registry.by_name(n)).cloned()
+    }
+
+    /// The project's latest review, whatever commit it was for.
+    pub(crate) fn latest_run(&self, project: &str) -> Option<&Run> {
+        let head = self.latest_by_project.get(project)?;
+        self.runs.get(&(project.to_string(), head.clone()))
+    }
+
+    /// One review at a time per project: detecting authors or running.
+    pub(crate) fn is_reviewing(&self, project: &str) -> bool {
+        self.detecting.contains(project) || self.runs.iter().any(|((p, _), r)| p == project && matches!(r, Run::Running { .. }))
+    }
+
+    pub(crate) fn select(&mut self, name: String, cx: &mut Context<Self>) {
+        // Refresh now: GitHub data is only fetched for the selected project.
+        self.snapshots.entry(name.clone()).or_default().fetched_at = None;
+        self.selected = Some(name);
+        self.base_picker = None;
+        cx.notify();
+    }
+
+    /// Every second, refresh each project whose interval has passed.
+    pub(crate) fn start_ticker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |app, cx| app.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let names: Vec<String> = self.registry.projects().iter().map(|p| p.name.clone()).collect();
+        for name in names {
+            let selected = self.selected.as_deref() == Some(name.as_str());
+            let reviewing = self.is_reviewing(&name);
+            let snap = self.snapshots.entry(name.clone()).or_default();
+            if snap.is_due(next_interval(snap, reviewing, selected)) {
+                self.refresh(name, selected, cx);
+            }
+        }
+        // Keeps "updated Ns ago" current.
+        cx.notify();
+    }
+
+    fn refresh(&mut self, name: String, with_github: bool, cx: &mut Context<Self>) {
+        let Some(project) = self.registry.by_name(&name).cloned() else { return };
+        self.snapshots.entry(name.clone()).or_default().in_flight = true;
+        let gh = self.gh.clone();
+        run_in_background(
+            cx,
+            move || {
+                let local = load_local(&project.path, &project.base);
+                let slug = local.as_ref().ok().and_then(|l| l.slug.clone());
+                let github = slug.filter(|_| with_github).map(|slug| load_github(gh.as_ref(), project.github_account.as_deref(), &slug));
+                (local, github)
+            },
+            move |app, (local, github), cx| {
+                let Some(snap) = app.snapshots.get_mut(&name) else { return };
+                snap.in_flight = false;
+                snap.fetched_at = Some(Instant::now());
+                snap.local = Some(local);
+                if let Some((data, save)) = github {
+                    snap.github = Some(data);
+                    if let Some(account) = save
+                        && app.reload()
+                        && let Err(e) = app.registry.set_github_account(&name, account.as_deref())
+                    {
+                        app.error = Some(format!("{e:#}"));
+                    }
+                }
+                cx.notify();
+            },
+        );
     }
 
     fn add_projects(&mut self, cx: &mut Context<Self>) {
@@ -142,7 +229,9 @@ impl DiffyApp {
         if let Err(e) = self.registry.remove(&name) {
             self.error = Some(format!("{e:#}"));
         }
-        self.runs.remove(&name);
+        self.runs.retain(|(p, _), _| *p != name);
+        self.latest_by_project.remove(&name);
+        self.snapshots.remove(&name);
         self.base_picker = None;
         self.selected = self.registry.projects().first().map(|p| p.name.clone());
         cx.notify();
@@ -176,7 +265,7 @@ impl DiffyApp {
     /// Run review: first ask the engine who wrote the change; if nobody can tell, ask the user.
     fn start_review(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else { return };
-        if matches!(self.runs.get(&project.name), Some(Run::Running { .. } | Run::Detecting)) {
+        if self.is_reviewing(&project.name) {
             return;
         }
         let engine = match &self.engine {
@@ -188,22 +277,33 @@ impl DiffyApp {
             }
         };
         self.author_prompt = None;
-        self.runs.insert(project.name.clone(), Run::Detecting);
+        self.detecting.insert(project.name.clone());
         cx.notify();
         let req = ReviewRequest::for_project(&project);
         let name = project.name.clone();
         run_in_background(
             cx,
-            move || engine.detect_authors(&req).map_err(|e| format!("{e:#}")),
-            move |app, detected, cx| {
+            move || {
+                let head = git::rev_parse(&req.repo, "HEAD").map_err(|e| format!("{e:#}"));
+                (head, engine.detect_authors(&req).map_err(|e| format!("{e:#}")))
+            },
+            move |app, (head, detected), cx| {
+                app.detecting.remove(&name);
+                let head = match head {
+                    Ok(h) => h,
+                    Err(e) => {
+                        app.error = Some(e);
+                        cx.notify();
+                        return;
+                    }
+                };
                 match detected {
                     Ok(a) if a.source == "unknown" => {
-                        app.runs.remove(&name);
-                        app.author_prompt = Some(AuthorPrompt { project: name, remember: true });
+                        app.author_prompt = Some(AuthorPrompt { project: name, head, remember: true });
                         cx.notify();
                     }
                     // Detection failing must not block the review: the engine detects again itself.
-                    _ => app.launch_review(name, None, cx),
+                    _ => app.launch_review(name, head, None, cx),
                 }
             },
         );
@@ -220,17 +320,19 @@ impl DiffyApp {
         {
             self.error = Some(format!("{e:#}"));
         }
-        self.launch_review(prompt.project, families, cx);
+        self.launch_review(prompt.project, prompt.head, families, cx);
     }
 
     /// The engine blocks for minutes, so it runs on its own thread; a foreground loop
     /// redraws progress until the result lands.
-    fn launch_review(&mut self, name: String, written_with: Option<Vec<String>>, cx: &mut Context<Self>) {
+    fn launch_review(&mut self, name: String, head: String, written_with: Option<Vec<String>>, cx: &mut Context<Self>) {
         let (Some(project), Ok(engine)) = (self.registry.by_name(&name).cloned(), self.engine.clone()) else { return };
         let log = Arc::new(Mutex::new(Vec::new()));
-        let req = ReviewRequest { written_with, ..ReviewRequest::for_project(&project) };
+        // Review exactly the commit the run is filed under, even if HEAD moves meanwhile.
+        let req = ReviewRequest { head: head.clone(), written_with, ..ReviewRequest::for_project(&project) };
         let progress = log.clone();
-        self.runs.insert(name.clone(), Run::Running { started: Instant::now(), log });
+        self.runs.insert((name.clone(), head.clone()), Run::Running { started: Instant::now(), log });
+        self.latest_by_project.insert(name.clone(), head.clone());
         cx.notify();
         run_in_background(
             cx,
@@ -249,7 +351,7 @@ impl DiffyApp {
                     Ok(o) => Run::Done(Box::new(o)),
                     Err(e) => Run::Failed(e),
                 };
-                app.runs.insert(name, run);
+                app.runs.insert((name, head), run);
                 cx.notify();
             },
         );
@@ -260,8 +362,9 @@ impl DiffyApp {
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let items = self.registry.projects().iter().enumerate().map(|(ix, p)| {
             let selected = self.selected.as_deref() == Some(&p.name);
-            let (dot, dot_color) = match self.runs.get(&p.name) {
-                Some(Run::Running { .. } | Run::Detecting) => ("●", ACCENT),
+            let (dot, dot_color) = match self.latest_run(&p.name) {
+                _ if self.detecting.contains(&p.name) => ("●", ACCENT),
+                Some(Run::Running { .. }) => ("●", ACCENT),
                 Some(Run::Done(o)) if o.findings.is_empty() => ("●", OK),
                 Some(Run::Done(_)) => ("●", WARN),
                 Some(Run::Failed(_)) => ("●", DANGER),
@@ -279,11 +382,7 @@ impl DiffyApp {
                 .cursor_pointer()
                 .when(selected, |d| d.bg(rgb(SURFACE)))
                 .hover(|s| s.bg(rgb(SURFACE_HOVER)))
-                .on_click(cx.listener(move |app, _, _, cx| {
-                    app.selected = Some(name.clone());
-                    app.base_picker = None;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |app, _, _, cx| app.select(name.clone(), cx)))
                 .child(div().text_color(rgb(dot_color)).child(dot))
                 .child(
                     div()
@@ -338,7 +437,7 @@ impl DiffyApp {
                 .child("Add a git repository to review its branch against a base, or use `diffy add <path>`.")
                 .into_any_element();
         };
-        let running = matches!(self.runs.get(&project.name), Some(Run::Running { .. } | Run::Detecting));
+        let running = self.is_reviewing(&project.name);
 
         let header = div()
             .flex()
@@ -376,11 +475,17 @@ impl DiffyApp {
                     .child(button("remove", "Remove", false).on_click(cx.listener(|app, _, _, cx| app.remove_selected(cx)))),
             );
 
-        let tabs = self.render_tabs(cx);
-        let body = match self.tab {
+        let snap = self.snapshots.get(&project.name);
+        let tabs_available = available_tabs(snap.and_then(Snapshot::slug).is_some());
+        let tab = if tabs_available.contains(&self.tab) { self.tab } else { Tab::Review };
+        let tabs = self.render_tabs(&project.name, &tabs_available, tab, cx);
+        let body = match tab {
             Tab::Review => self.render_review(&project, cx),
             Tab::Branches => placeholder("Branches are not loaded yet."),
-            Tab::PullRequests => placeholder("Pull requests are not loaded yet."),
+            Tab::PullRequests => match snap.and_then(|s| s.github.as_ref()) {
+                Some(Err(e)) => placeholder(e.clone()),
+                _ => placeholder("Pull requests are not loaded yet."),
+            },
         };
 
         div()
@@ -396,14 +501,27 @@ impl DiffyApp {
             .into_any_element()
     }
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_tabs(&self, project: &str, tabs: &[Tab], current: Tab, cx: &mut Context<Self>) -> AnyElement {
+        let updated = match self.snapshots.get(project) {
+            Some(s) if s.in_flight => "updating…".to_string(),
+            Some(Snapshot { fetched_at: Some(t), .. }) => format!("updated {}s ago", t.elapsed().as_secs()),
+            _ => String::new(),
+        };
+        let name = project.to_string();
+        let refresh = div().ml_auto().flex().items_center().gap_2().text_xs().text_color(rgb(MUTED)).child(updated).child(
+            button("refresh", "⟳", false).on_click(cx.listener(move |app, _, _, cx| {
+                app.snapshots.entry(name.clone()).or_default().fetched_at = None;
+                cx.notify();
+            })),
+        );
         div()
             .flex()
+            .items_center()
             .gap_1()
             .border_b_1()
             .border_color(rgb(SURFACE))
-            .children(available_tabs(false).into_iter().map(|tab| {
-                let active = tab == self.tab;
+            .children(tabs.iter().copied().map(|tab| {
+                let active = tab == current;
                 div()
                     .id(tab.label())
                     .px_3()
@@ -418,6 +536,7 @@ impl DiffyApp {
                     }))
                     .child(tab.label())
             }))
+            .child(refresh)
             .into_any_element()
     }
 }

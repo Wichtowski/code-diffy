@@ -2,6 +2,7 @@
 //! Shares the project registry with the `diffy` CLI, so projects added in one show up in the other.
 
 mod app;
+mod snapshot;
 mod views;
 mod widgets;
 
@@ -18,7 +19,13 @@ fn main() {
                 titlebar: Some(gpui::TitlebarOptions { title: Some("Diffy".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| DiffyApp::new()),
+            |_, cx| {
+                cx.new(|cx| {
+                    let mut app = DiffyApp::new();
+                    app.start_ticker(cx);
+                    app
+                })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);

@@ -85,7 +85,10 @@ impl DiffyApp {
                 )
         });
 
-        let body: AnyElement = match self.runs.get(&project.name) {
+        let body: AnyElement = match self.latest_run(&project.name) {
+            _ if self.detecting.contains(&project.name) => {
+                div().text_color(rgb(ACCENT)).child("Checking who wrote this change…").into_any_element()
+            }
             None => div()
                 .text_color(rgb(MUTED))
                 .child(format!(
@@ -93,7 +96,6 @@ impl DiffyApp {
                     project.base
                 ))
                 .into_any_element(),
-            Some(Run::Detecting) => div().text_color(rgb(ACCENT)).child("Checking who wrote this change…").into_any_element(),
             Some(Run::Running { started, log }) => {
                 let lines = log.lock().unwrap().clone();
                 div()

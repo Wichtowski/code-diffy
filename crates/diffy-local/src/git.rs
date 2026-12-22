@@ -95,6 +95,14 @@ fn ahead_behind(repo: &Path, base: &str, refname: &str) -> Option<(u32, u32)> {
     Some((ahead.trim().parse().ok()?, behind.trim().parse().ok()?))
 }
 
+/// The commit SHA `rev` names (`git rev-parse --verify <rev>^{commit}`).
+pub fn rev_parse(repo: &Path, rev: &str) -> Result<String> {
+    if rev.starts_with('-') {
+        bail!("not a revision: {rev:?}");
+    }
+    Ok(git(repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")])?.trim().to_string())
+}
+
 /// True when `git status --porcelain` reports anything, untracked files included.
 pub fn is_dirty(repo: &Path) -> Result<bool> {
     Ok(!git(repo, &["status", "--porcelain"])?.trim().is_empty())
@@ -171,6 +179,15 @@ mod tests {
         commit(&dir, "c4");
         git(&dir, &["switch", "-q", "feat"]);
         (t, dir)
+    }
+
+    #[test]
+    fn rev_parse_resolves_and_rejects() {
+        let (_t, dir) = repo();
+        let feat = branches(&dir, "main").unwrap().remove(0);
+        assert_eq!(rev_parse(&dir, "HEAD").unwrap(), feat.last.sha);
+        assert!(rev_parse(&dir, "no-such-rev").is_err());
+        assert!(rev_parse(&dir, "--all").is_err());
     }
 
     #[test]
