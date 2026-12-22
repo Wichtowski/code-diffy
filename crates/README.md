@@ -42,7 +42,23 @@ cargo run --release -p diffy-app
 
 - **Add projects…** opens a folder picker, and you can pick several at once.
 - **HEAD vs main ▾** picks the base branch.
-- **Run review** first checks who wrote the change. If the commits don't say and the project has no setting, it asks (Anthropic, OpenAI, Google, Cognition or Don't know, with "Remember for this project"). Then it shows the engine's progress live, and the findings, most severe first, under a line saying who reviewed. Different projects can review at the same time.
+- **Run review** first checks who wrote the change. If the commits don't say and the project has no setting, it asks (Anthropic, OpenAI, Google, Cognition or Don't know, with "Remember for this project"). Then it shows the engine's progress live, and the findings, most severe first, under a line saying who reviewed. Different projects can review at the same time, one review per project.
+
+### Tabs
+
+Each project has up to three tabs. Pull requests shows only when `origin` is on GitHub.
+
+- **Pull requests**: the open PRs (up to 50). Each row shows checks (✓ ✗ …), draft and review badges, and Diffy's result for that PR's head. That result reads "outdated" once someone pushes again. Click a row to see the PR's description, commits and checks; links open GitHub. **Review** fetches the PR and reviews exactly its head against `origin/<base>`. **Check out** runs `gh pr checkout`.
+- **Branches**: local branches first, then `origin`'s, each with ↑ahead ↓behind the base (— when git can't tell), the last commit, and the PR it heads. **Check out** switches to the branch; **Review** reviews it against the project's base.
+- **Review**: the latest review of the project, whether it was started here, from a branch or from a PR.
+
+Check out refuses while the working tree has changes ("Commit or stash changes first") or while a review runs.
+
+**GitHub.** Diffy reads GitHub through the `gh` CLI and never writes to it: no merge, approve, comment or re-run. It stores no tokens. The first time, it picks a logged-in `gh` account that can read the repo, trying the one named like the repo's owner first. It saves that account as `github_account` in `projects.json`; edit or delete that key to change it. Each `gh` call gets only that account's token, in its own environment, and your active `gh` account never changes. Without `gh`, or without an account that can read the repo, the Pull requests tab says so, and Branches and Review work as before.
+
+**Refresh.** The selected project refreshes every 30 s, or every 5 s while a review or a PR check is running. Other projects refresh their local data every 60 s and don't call GitHub. ⟳ refreshes now.
+
+**Safety.** Git runs with hooks and `core.fsmonitor` off, so checking out or reviewing a branch never runs scripts it carries.
 
 ## Where things live
 
