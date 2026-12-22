@@ -13,7 +13,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px, rgb,
 };
 
-use crate::snapshot::{Snapshot, load_github, load_local, next_interval, run_key};
+use crate::snapshot::{Snapshot, load_github, load_local, next_interval, pr_base, run_key};
 use crate::views::{Tab, available_tabs};
 use crate::widgets::*;
 
@@ -239,7 +239,7 @@ impl DiffyApp {
         };
         let name = project.name.clone();
         let head = pr.head_sha.clone();
-        let base = format!("origin/{}", pr.base_ref);
+        let base = pr_base(&pr.base_ref);
         let key = run_key(&base, &head);
         let log = Arc::new(Mutex::new(Vec::new()));
         let progress = log.clone();

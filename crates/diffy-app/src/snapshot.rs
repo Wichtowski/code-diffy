@@ -64,6 +64,12 @@ pub fn run_key(base: &str, head: &str) -> String {
     format!("{base}..{head}")
 }
 
+/// The base a PR review compares against: `origin`'s branch by full refname, so a tag of the same
+/// name can't stand in for it.
+pub fn pr_base(base_ref: &str) -> String {
+    format!("refs/remotes/origin/{base_ref}")
+}
+
 pub enum ReviewView<'a> {
     None,
     Current(&'a Run),
@@ -182,6 +188,12 @@ mod tests {
         let s = Snapshot { local: Some(Ok(local())), github: Some(Err("x".into())), ..Default::default() };
         assert!(s.local.as_ref().unwrap().is_ok());
         assert_eq!(next_interval(&s, false, true), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn pr_base_is_a_full_refname() {
+        assert_eq!(pr_base("main"), "refs/remotes/origin/main");
+        assert_eq!(pr_base("release/2.0"), "refs/remotes/origin/release/2.0");
     }
 
     #[test]

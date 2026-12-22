@@ -124,12 +124,12 @@ pub fn switch(repo: &Path, branch: &Branch) -> Result<()> {
     Ok(())
 }
 
-/// `git fetch --quiet origin <refspec>`.
+/// `git fetch --quiet --no-tags origin <refspec>`: no tags, so none can shadow a branch name.
 pub fn fetch(repo: &Path, refspec: &str) -> Result<()> {
     if refspec.starts_with('-') {
         bail!("refusing to fetch {refspec:?}: not a ref");
     }
-    git(repo, &["fetch", "--quiet", "--end-of-options", "origin", refspec])?;
+    git(repo, &["fetch", "--quiet", "--no-tags", "--end-of-options", "origin", refspec])?;
     Ok(())
 }
 
@@ -284,9 +284,11 @@ mod tests {
         assert!(Command::new("git").args(["clone", "-q"]).arg(&dir).arg(&clone).status().unwrap().success());
         git(&dir, &["switch", "-q", "main"]);
         commit(&dir, "c5");
+        git(&dir, &["tag", "origin/main"]);
         fetch(&clone, "main").unwrap();
         let main = branches(&clone, "main").unwrap().into_iter().find(|b| b.name == "origin/main").unwrap();
         assert_eq!(main.last.subject, "c5");
+        assert!(rev_parse(&clone, "refs/tags/origin/main").is_err(), "fetch brought a tag that shadows origin/main");
         assert!(fetch(&clone, "no-such-branch").is_err());
     }
 
