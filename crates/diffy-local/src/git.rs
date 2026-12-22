@@ -147,6 +147,20 @@ pub(crate) const NO_REPO_COMMANDS: [(&str, &str); 6] = [
     ("GIT_CONFIG_VALUE_1", "false"),
 ];
 
+/// Update `refs/remotes/origin/<branch>` from origin's `refs/heads/<branch>`, by full refname on both
+/// sides, so a remote tag of the same name is never fetched in its place.
+pub fn fetch_branch(repo: &Path, branch: &str) -> Result<()> {
+    if branch.starts_with('-') || branch.contains([':', ' ', '*', '^', '~', '?', '[', '\\']) {
+        bail!("not a branch name: {branch:?}");
+    }
+    fetch(repo, &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"))
+}
+
+/// Fetch a GitHub PR's head commit (`refs/pull/<n>/head`) so it can be reviewed locally.
+pub fn fetch_pr_head(repo: &Path, number: u64) -> Result<()> {
+    fetch(repo, &format!("refs/pull/{number}/head"))
+}
+
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
         .arg("-C")
@@ -324,6 +338,31 @@ mod tests {
         is_dirty(&dir).unwrap();
         branches(&dir, "main").unwrap();
         assert!(!canary.exists(), "git ran the repo's core.fsmonitor command");
+    }
+
+    #[test]
+    fn fetch_branch_ignores_a_remote_tag_of_the_same_name() {
+        let (t, dir) = repo();
+        let clone = t.path().join("c");
+        assert!(Command::new("git").args(["clone", "-q"]).arg(&dir).arg(&clone).status().unwrap().success());
+        git(&dir, &["switch", "-q", "main"]);
+        git(&dir, &["tag", "main", "HEAD"]);
+        commit(&dir, "c5");
+        fetch_branch(&clone, "main").unwrap();
+        assert_eq!(rev_parse(&clone, "refs/remotes/origin/main").unwrap(), rev_parse(&dir, "refs/heads/main").unwrap());
+        assert!(fetch_branch(&clone, "a:b").is_err());
+        assert!(fetch_branch(&clone, "-x").is_err());
+    }
+
+    #[test]
+    fn fetch_pr_head_reads_the_pull_ref() {
+        let (t, dir) = repo();
+        let clone = t.path().join("c");
+        assert!(Command::new("git").args(["clone", "-q"]).arg(&dir).arg(&clone).status().unwrap().success());
+        git(&dir, &["update-ref", "refs/pull/7/head", "feat"]);
+        let sha = rev_parse(&dir, "feat").unwrap();
+        fetch_pr_head(&clone, 7).unwrap();
+        assert_eq!(rev_parse(&clone, &sha).unwrap(), sha);
     }
 
     #[test]

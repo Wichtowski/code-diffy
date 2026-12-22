@@ -251,8 +251,8 @@ impl DiffyApp {
         run_in_background(
             cx,
             move || {
-                git::fetch(&req.repo, &format!("pull/{}/head", pr.number)).map_err(|e| format!("{e:#}"))?;
-                git::fetch(&req.repo, &pr.base_ref).map_err(|e| format!("{e:#}"))?;
+                git::fetch_pr_head(&req.repo, pr.number).map_err(|e| format!("{e:#}"))?;
+                git::fetch_branch(&req.repo, &pr.base_ref).map_err(|e| format!("{e:#}"))?;
                 engine
                     .review(&req, |line| {
                         let mut l = progress.lock().unwrap();
