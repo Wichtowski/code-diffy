@@ -23,3 +23,6 @@ chrono.workspace = true
 gpui = "0.3"
 # font-kit renders text on macOS and does nothing elsewhere.
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+
+[dev-dependencies]
+serde_json.workspace = true

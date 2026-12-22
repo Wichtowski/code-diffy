@@ -17,7 +17,6 @@ pub struct LocalData {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(test), expect(dead_code, reason = "account shows in the PR tab, Task 8"))]
 pub struct GitHubData {
     pub account: String,
     pub prs: Vec<PullRequest>,
@@ -60,14 +59,12 @@ pub fn next_interval(s: &Snapshot, reviewing: bool, selected: bool) -> Duration 
     }
 }
 
-#[expect(dead_code, reason = "PR rows, Task 8")]
 pub enum ReviewView<'a> {
     None,
     Current(&'a Run),
     Outdated(&'a Run),
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "PR rows, Task 8"))]
 /// The review of `current_head`; else the last one, now outdated; else none.
 pub fn review_for<'a>(
     runs: &'a HashMap<(String, String), Run>,

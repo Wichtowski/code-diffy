@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use diffy_local::git::{self, Branch};
-use diffy_local::github::{GhCli, GitHub};
+use diffy_local::github::{GhCli, GitHub, PrDetail, PullRequest};
 use diffy_local::registry::branches;
 use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
 use gpui::{
@@ -43,7 +43,12 @@ pub(crate) struct DiffyApp {
     /// Commits carry no AI markers: ask who wrote the change before reviewing this project.
     pub(crate) author_prompt: Option<AuthorPrompt>,
     pub(crate) error: Option<String>,
-    pub(crate) tab: Tab,
+    /// The tab the user picked; `None` shows the project's first tab (Pull requests on GitHub).
+    pub(crate) tab: Option<Tab>,
+    pub(crate) selected_pr: Option<u64>,
+    pub(crate) pr_details: HashMap<(String, u64), Result<PrDetail, String>>,
+    /// Head SHA of the latest review of each PR, so a newer push shows it as outdated.
+    pub(crate) latest_pr_head: HashMap<(String, u64), String>,
 }
 
 pub(crate) struct AuthorPrompt {
@@ -79,7 +84,10 @@ impl DiffyApp {
             base_picker: None,
             author_prompt: None,
             error,
-            tab: Tab::Review,
+            tab: None,
+            selected_pr: None,
+            pr_details: HashMap::new(),
+            latest_pr_head: HashMap::new(),
         }
     }
 
@@ -119,6 +127,8 @@ impl DiffyApp {
         self.snapshots.entry(name.clone()).or_default().fetched_at = None;
         self.selected = Some(name);
         self.base_picker = None;
+        self.tab = None;
+        self.selected_pr = None;
         cx.notify();
     }
 
@@ -166,6 +176,7 @@ impl DiffyApp {
                 snap.in_flight = false;
                 snap.fetched_at = Some(Instant::now());
                 snap.local = Some(local);
+                let reload_detail = app.selected.as_deref() == Some(name.as_str()) && github.is_some();
                 if let Some((data, save)) = github {
                     snap.github = Some(data);
                     if let Some(account) = save
@@ -175,6 +186,108 @@ impl DiffyApp {
                         app.error = Some(format!("{e:#}"));
                     }
                 }
+                if reload_detail && let Some(n) = app.selected_pr {
+                    app.load_pr_detail(n, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    pub(crate) fn select_pr(&mut self, number: u64, cx: &mut Context<Self>) {
+        self.selected_pr = Some(number);
+        self.load_pr_detail(number, cx);
+        cx.notify();
+    }
+
+    /// The selected PR's body, commits and checks, off the UI thread.
+    fn load_pr_detail(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else { return };
+        let Some((account, slug)) = self.github_target(&project.name) else { return };
+        let gh = self.gh.clone();
+        let name = project.name.clone();
+        run_in_background(
+            cx,
+            move || gh.pr_detail(&account, &slug, number).map_err(|e| e.to_string()),
+            move |app, r, cx| {
+                app.pr_details.insert((name, number), r);
+                cx.notify();
+            },
+        );
+    }
+
+    /// The account and slug GitHub calls for this project use, once a snapshot has loaded them.
+    fn github_target(&self, project: &str) -> Option<(String, String)> {
+        let snap = self.snapshots.get(project)?;
+        let account = snap.github.as_ref()?.as_ref().ok()?.account.clone();
+        Some((account, snap.slug()?.to_string()))
+    }
+
+    /// Fetch the PR's head and base, then review exactly that head against `origin/<base>`.
+    pub(crate) fn review_pr(&mut self, pr: PullRequest, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else { return };
+        if self.is_reviewing(&project.name) {
+            return;
+        }
+        let engine = match &self.engine {
+            Ok(e) => e.clone(),
+            Err(e) => {
+                self.error = Some(e.clone());
+                cx.notify();
+                return;
+            }
+        };
+        let name = project.name.clone();
+        let head = pr.head_sha.clone();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let progress = log.clone();
+        self.runs.insert((name.clone(), head.clone()), Run::Running { started: Instant::now(), log });
+        self.latest_by_project.insert(name.clone(), head.clone());
+        self.latest_pr_head.insert((name.clone(), pr.number), head.clone());
+        cx.notify();
+        let req = ReviewRequest { base: format!("origin/{}", pr.base_ref), head: head.clone(), ..ReviewRequest::for_project(&project) };
+        run_in_background(
+            cx,
+            move || {
+                git::fetch(&req.repo, &format!("pull/{}/head", pr.number)).map_err(|e| format!("{e:#}"))?;
+                git::fetch(&req.repo, &pr.base_ref).map_err(|e| format!("{e:#}"))?;
+                engine
+                    .review(&req, |line| {
+                        let mut l = progress.lock().unwrap();
+                        l.push(line.to_string());
+                        let excess = l.len().saturating_sub(LOG_LINES);
+                        l.drain(..excess);
+                    })
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |app, r, cx| {
+                let run = match r {
+                    Ok(o) => Run::Done(Box::new(o)),
+                    Err(e) => Run::Failed(e),
+                };
+                app.runs.insert((name, head), run);
+                cx.notify();
+            },
+        );
+    }
+
+    /// `gh pr checkout` off the UI thread, then refresh.
+    pub(crate) fn checkout_pr(&mut self, number: u64, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else { return };
+        if self.is_reviewing(&project.name) {
+            return;
+        }
+        let Some((account, slug)) = self.github_target(&project.name) else { return };
+        let gh = self.gh.clone();
+        let name = project.name.clone();
+        run_in_background(
+            cx,
+            move || gh.checkout_pr(&account, &slug, &project.path, number).map_err(|e| e.to_string()),
+            move |app, r, cx| {
+                if let Err(e) = r {
+                    app.error = Some(e);
+                }
+                app.snapshots.entry(name).or_default().fetched_at = None;
                 cx.notify();
             },
         );
@@ -284,7 +397,7 @@ impl DiffyApp {
         self.author_prompt = None;
         self.detecting.insert(project.name.clone());
         cx.notify();
-        self.tab = Tab::Review;
+        self.tab = Some(Tab::Review);
         let req = ReviewRequest { head: rev, ..ReviewRequest::for_project(&project) };
         let name = project.name.clone();
         run_in_background(
@@ -503,15 +616,12 @@ impl DiffyApp {
 
         let snap = self.snapshots.get(&project.name);
         let tabs_available = available_tabs(snap.and_then(Snapshot::slug).is_some());
-        let tab = if tabs_available.contains(&self.tab) { self.tab } else { Tab::Review };
+        let tab = self.tab.filter(|t| tabs_available.contains(t)).unwrap_or(tabs_available[0]);
         let tabs = self.render_tabs(&project.name, &tabs_available, tab, cx);
         let body = match tab {
             Tab::Review => self.render_review(&project, cx),
             Tab::Branches => self.render_branches(&project, cx),
-            Tab::PullRequests => match snap.and_then(|s| s.github.as_ref()) {
-                Some(Err(e)) => placeholder(e.clone()),
-                _ => placeholder("Pull requests are not loaded yet."),
-            },
+            Tab::PullRequests => self.render_prs(&project, cx),
         };
 
         div()
@@ -557,7 +667,7 @@ impl DiffyApp {
                     .when(active, |d| d.border_b_2().border_color(rgb(ACCENT)))
                     .hover(|s| s.text_color(rgb(TEXT)))
                     .on_click(cx.listener(move |app, _, _, cx| {
-                        app.tab = tab;
+                        app.tab = Some(tab);
                         cx.notify();
                     }))
                     .child(tab.label())

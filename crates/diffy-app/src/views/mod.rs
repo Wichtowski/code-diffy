@@ -1,6 +1,7 @@
 //! The per-project tabs.
 
 pub mod branches;
+pub mod prs;
 pub mod review;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

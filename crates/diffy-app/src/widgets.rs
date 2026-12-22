@@ -78,7 +78,6 @@ pub fn relative_time(t: DateTime<Utc>, now: DateTime<Utc>) -> String {
 }
 
 /// "45s", "1m12s", "1h03m".
-#[cfg_attr(not(test), expect(dead_code, reason = "PR detail checks, Task 8"))]
 pub fn duration(secs: u64) -> String {
     match secs {
         ..60 => format!("{secs}s"),
