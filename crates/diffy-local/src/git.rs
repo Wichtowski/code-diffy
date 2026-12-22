@@ -115,7 +115,10 @@ pub fn switch(repo: &Path, branch: &Branch) -> Result<()> {
 
 /// `git fetch --quiet origin <refspec>`.
 pub fn fetch(repo: &Path, refspec: &str) -> Result<()> {
-    git(repo, &["fetch", "--quiet", "origin", refspec])?;
+    if refspec.starts_with('-') {
+        bail!("refusing to fetch {refspec:?}: not a ref");
+    }
+    git(repo, &["fetch", "--quiet", "--end-of-options", "origin", refspec])?;
     Ok(())
 }
 
@@ -248,6 +251,17 @@ mod tests {
         let main = branches(&clone, "main").unwrap().into_iter().find(|b| b.name == "origin/main").unwrap();
         assert_eq!(main.last.subject, "c5");
         assert!(fetch(&clone, "no-such-branch").is_err());
+    }
+
+    #[test]
+    fn fetch_never_reads_a_refspec_as_an_option() {
+        let (t, dir) = repo();
+        let clone = t.path().join("c");
+        assert!(Command::new("git").args(["clone", "-q"]).arg(&dir).arg(&clone).status().unwrap().success());
+        let canary = t.path().join("pwned");
+        let evil = format!("--upload-pack=touch {}", canary.display());
+        assert!(fetch(&clone, &evil).is_err());
+        assert!(!canary.exists(), "git ran the refspec as --upload-pack");
     }
 
     #[test]
