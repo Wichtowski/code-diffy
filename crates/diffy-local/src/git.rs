@@ -18,6 +18,8 @@ pub struct Commit {
 pub struct Branch {
     /// Local `x`, or remote `origin/x`.
     pub name: String,
+    /// `refs/heads/x` or `refs/remotes/origin/x`: what to resolve, since a tag can share the short name.
+    pub refname: String,
     pub is_remote: bool,
     pub is_current: bool,
     /// `(ahead, behind)` against the project's base; `None` when git can't compare them.
@@ -74,6 +76,7 @@ pub fn branches(repo: &Path, base: &str) -> Result<Vec<Branch>> {
         let secs = time.parse().unwrap_or(0);
         list.push(Branch {
             name: name.to_string(),
+            refname: refname.to_string(),
             is_remote,
             is_current: head == "*",
             ahead_behind: ahead_behind(repo, base, refname),
@@ -130,10 +133,13 @@ pub fn fetch(repo: &Path, refspec: &str) -> Result<()> {
     Ok(())
 }
 
-/// Env that stops git running commands a repository's config or content names: hooks (a branch or
-/// PR can carry hook scripts, with `core.hooksPath` pointing at them) and `core.fsmonitor`. Every git
-/// process Diffy starts in a user's clone gets it.
-pub(crate) const NO_REPO_COMMANDS: [(&str, &str); 5] = [
+/// Env for every git process Diffy starts in a user's clone: no hooks (a branch or PR can carry
+/// hook scripts, with `core.hooksPath` pointing at them), no `core.fsmonitor`, and no lazy fetches
+/// in partial clones. Commands that the repo's own `.git/config` names (filters, `core.sshCommand`,
+/// `remote.*.uploadpack`) still run: only the user writes that file, and registering a repo trusts it
+/// as much as running git there in a terminal does.
+pub(crate) const NO_REPO_COMMANDS: [(&str, &str); 6] = [
+    ("GIT_NO_LAZY_FETCH", "1"),
     ("GIT_CONFIG_COUNT", "2"),
     ("GIT_CONFIG_KEY_0", "core.hooksPath"),
     ("GIT_CONFIG_VALUE_0", "/dev/null"),
@@ -229,6 +235,7 @@ mod tests {
         assert!(!b[0].is_remote);
         assert_eq!(b[0].ahead_behind, Some((2, 1)));
         assert_eq!(b[0].last.subject, "c3");
+        assert_eq!(b[0].refname, "refs/heads/feat");
         assert_eq!(b[0].last.author, "t");
         assert_eq!(b[0].last.sha.len(), 40);
         assert_eq!(b[1].ahead_behind, Some((0, 0)));
@@ -243,6 +250,7 @@ mod tests {
         let names: Vec<_> = b.iter().map(|x| x.name.as_str()).collect();
         assert_eq!(names, ["feat", "origin/feat", "origin/main"]);
         assert!(b[1].is_remote);
+        assert_eq!(b[1].refname, "refs/remotes/origin/feat");
     }
 
     #[test]

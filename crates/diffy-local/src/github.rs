@@ -54,6 +54,8 @@ pub struct PullRequest {
     pub url: String,
     /// Roll-up of the PR's checks.
     pub checks: CheckState,
+    /// The head branch lives in a fork.
+    pub is_cross_repo: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,6 +166,8 @@ pub fn parse_prs(json: &str) -> Result<Vec<PullRequest>, GhError> {
         url: String,
         #[serde(default)]
         status_check_rollup: Option<Vec<Value>>,
+        #[serde(default)]
+        is_cross_repository: bool,
     }
     let raw: Vec<Raw> = serde_json::from_str(json).map_err(|e| bad_json("pr list", e))?;
     Ok(raw
@@ -182,6 +186,7 @@ pub fn parse_prs(json: &str) -> Result<Vec<PullRequest>, GhError> {
             updated_at: r.updated_at,
             url: r.url,
             checks: rollup(r.status_check_rollup.as_deref().unwrap_or(&[])),
+            is_cross_repo: r.is_cross_repository,
         })
         .collect())
 }
@@ -316,7 +321,7 @@ impl GitHub for GhCli {
     }
 
     fn prs(&self, account: &str, slug: &str) -> Result<Vec<PullRequest>, GhError> {
-        let fields = "number,title,author,headRefName,baseRefName,headRefOid,isDraft,reviewDecision,additions,deletions,updatedAt,url,statusCheckRollup";
+        let fields = "number,title,author,headRefName,baseRefName,headRefOid,isDraft,reviewDecision,additions,deletions,updatedAt,url,statusCheckRollup,isCrossRepository";
         parse_prs(
             &self.run(account, &["pr", "list", &format!("--repo={slug}"), "--state=open", "--limit=50", &format!("--json={fields}")])?,
         )
@@ -387,6 +392,9 @@ mod tests {
         assert_eq!(p[1].checks, CheckState::Pass);
         assert_eq!(p[2].review_decision, None);
         assert_eq!(p[2].checks, CheckState::Pass);
+        assert!(!p[0].is_cross_repo);
+        assert!(p[1].is_cross_repo);
+        assert!(!p[2].is_cross_repo, "missing field reads as same-repo");
     }
 
     #[test]

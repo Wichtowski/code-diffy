@@ -20,10 +20,11 @@ pub fn ahead_behind_label(ab: Option<(u32, u32)>) -> String {
     }
 }
 
-/// The open PR whose head is this branch (`origin/x` matches head `x`).
+/// The open PR whose head is this branch (`origin/x` matches head `x`). A fork's PR never matches:
+/// its `main` is not ours.
 pub fn pr_for_branch<'a>(b: &Branch, prs: &'a [PullRequest]) -> Option<&'a PullRequest> {
-    let name = if b.is_remote { b.name.split_once('/').map_or(b.name.as_str(), |(_, n)| n) } else { b.name.as_str() };
-    prs.iter().find(|p| p.head_ref == name)
+    let name = if b.is_remote { b.name.strip_prefix("origin/")? } else { b.name.as_str() };
+    prs.iter().find(|p| !p.is_cross_repo && p.head_ref == name)
 }
 
 impl DiffyApp {
@@ -65,7 +66,7 @@ impl DiffyApp {
             let review = if reviewing {
                 disabled_button(("review-branch", ix), "Review").tooltip(text_tooltip("A review is already running")).into_any_element()
             } else {
-                let rev = b.name.clone();
+                let rev = b.refname.clone();
                 button(("review-branch", ix), "Review", false)
                     .on_click(cx.listener(move |app, _, _, cx| app.review_rev(rev.clone(), cx)))
                     .into_any_element()
@@ -118,6 +119,7 @@ mod tests {
             is_remote,
             is_current: false,
             ahead_behind: None,
+            refname: if is_remote { format!("refs/remotes/{name}") } else { format!("refs/heads/{name}") },
             last: Commit { sha: "s".into(), subject: "x".into(), author: "a".into(), time: Utc::now() },
         }
     }
@@ -137,6 +139,7 @@ mod tests {
             updated_at: Utc::now(),
             url: String::new(),
             checks: CheckState::Pass,
+            is_cross_repo: false,
         }
     }
 
@@ -154,5 +157,8 @@ mod tests {
         assert_eq!(pr_for_branch(&branch("origin/fix/x", true), &prs).map(|p| p.number), Some(4));
         assert_eq!(pr_for_branch(&branch("origin/feat-2", true), &prs), None);
         assert_eq!(pr_for_branch(&branch("main", false), &prs), None);
+        assert_eq!(pr_for_branch(&branch("upstream/feat", true), &prs), None, "only origin's branches are the PR's");
+        let fork = PullRequest { is_cross_repo: true, ..pr(5, "main") };
+        assert_eq!(pr_for_branch(&branch("main", false), std::slice::from_ref(&fork)), None, "a fork's main is not ours");
     }
 }

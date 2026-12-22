@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use crate::app::{DiffyApp, Run};
-use crate::snapshot::{ReviewView, review_for};
+use crate::snapshot::{ReviewView, review_for, run_key};
 use crate::widgets::*;
 
 /// One word for a finished review: its status when it didn't post, "clean", or the count of the
@@ -42,7 +42,7 @@ fn check_glyph(state: CheckState) -> (&'static str, u32) {
 impl DiffyApp {
     fn diffy_cell(&self, project: &str, pr: &PullRequest) -> (String, u32) {
         let last = self.latest_pr_head.get(&(project.to_string(), pr.number)).map(String::as_str);
-        match review_for(&self.runs, project, &pr.head_sha, last) {
+        match review_for(&self.runs, project, &run_key(&format!("origin/{}", pr.base_ref), &pr.head_sha), last) {
             ReviewView::None => (String::new(), MUTED),
             ReviewView::Current(Run::Running { .. }) => ("reviewing…".into(), ACCENT),
             ReviewView::Current(Run::Done(o)) => (diffy_summary(o), if o.findings.is_empty() { OK } else { WARN }),

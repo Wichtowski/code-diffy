@@ -1146,6 +1146,7 @@ dependencies = [
  "diffy-local",
  "gpui",
  "gpui_platform",
+ "serde_json",
 ]
 
 [[package]]

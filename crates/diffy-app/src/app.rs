@@ -13,7 +13,7 @@ use gpui::{
     Window, div, prelude::FluentBuilder, px, rgb,
 };
 
-use crate::snapshot::{Snapshot, load_github, load_local, next_interval};
+use crate::snapshot::{Snapshot, load_github, load_local, next_interval, run_key};
 use crate::views::{Tab, available_tabs};
 use crate::widgets::*;
 
@@ -32,7 +32,7 @@ pub(crate) struct DiffyApp {
     pub(crate) selected: Option<String>,
     /// Latest run per project name.
     pub(crate) runs: HashMap<(String, String), Run>,
-    /// Head SHA of each project's latest review (the Review tab shows that run).
+    /// Run key of each project's latest review (the Review tab shows that run).
     pub(crate) latest_by_project: HashMap<String, String>,
     /// Projects asking the engine who wrote the change (no model calls; a second or two).
     pub(crate) detecting: HashSet<String>,
@@ -47,7 +47,7 @@ pub(crate) struct DiffyApp {
     pub(crate) tab: Option<Tab>,
     pub(crate) selected_pr: Option<u64>,
     pub(crate) pr_details: HashMap<(String, u64), Result<PrDetail, String>>,
-    /// Head SHA of the latest review of each PR, so a newer push shows it as outdated.
+    /// Run key of the latest review of each PR, so a newer push or a new base shows it as outdated.
     pub(crate) latest_pr_head: HashMap<(String, u64), String>,
 }
 
@@ -239,13 +239,15 @@ impl DiffyApp {
         };
         let name = project.name.clone();
         let head = pr.head_sha.clone();
+        let base = format!("origin/{}", pr.base_ref);
+        let key = run_key(&base, &head);
         let log = Arc::new(Mutex::new(Vec::new()));
         let progress = log.clone();
-        self.runs.insert((name.clone(), head.clone()), Run::Running { started: Instant::now(), log });
-        self.latest_by_project.insert(name.clone(), head.clone());
-        self.latest_pr_head.insert((name.clone(), pr.number), head.clone());
+        self.runs.insert((name.clone(), key.clone()), Run::Running { started: Instant::now(), log });
+        self.latest_by_project.insert(name.clone(), key.clone());
+        self.latest_pr_head.insert((name.clone(), pr.number), key.clone());
         cx.notify();
-        let req = ReviewRequest { base: format!("origin/{}", pr.base_ref), head: head.clone(), ..ReviewRequest::for_project(&project) };
+        let req = ReviewRequest { base, head, ..ReviewRequest::for_project(&project) };
         run_in_background(
             cx,
             move || {
@@ -265,7 +267,7 @@ impl DiffyApp {
                     Ok(o) => Run::Done(Box::new(o)),
                     Err(e) => Run::Failed(e),
                 };
-                app.runs.insert((name, head), run);
+                app.runs.insert((name, key), run);
                 cx.notify();
             },
         );
@@ -469,9 +471,10 @@ impl DiffyApp {
         let log = Arc::new(Mutex::new(Vec::new()));
         // Review exactly the commit the run is filed under, even if HEAD moves meanwhile.
         let req = ReviewRequest { head: head.clone(), written_with, ..ReviewRequest::for_project(&project) };
+        let key = run_key(&req.base, &head);
         let progress = log.clone();
-        self.runs.insert((name.clone(), head.clone()), Run::Running { started: Instant::now(), log });
-        self.latest_by_project.insert(name.clone(), head.clone());
+        self.runs.insert((name.clone(), key.clone()), Run::Running { started: Instant::now(), log });
+        self.latest_by_project.insert(name.clone(), key.clone());
         cx.notify();
         run_in_background(
             cx,
@@ -490,7 +493,7 @@ impl DiffyApp {
                     Ok(o) => Run::Done(Box::new(o)),
                     Err(e) => Run::Failed(e),
                 };
-                app.runs.insert((name, head), run);
+                app.runs.insert((name, key), run);
                 cx.notify();
             },
         );

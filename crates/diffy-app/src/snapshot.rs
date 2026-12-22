@@ -59,13 +59,18 @@ pub fn next_interval(s: &Snapshot, reviewing: bool, selected: bool) -> Duration 
     }
 }
 
+/// Runs are filed per base and head: the same commit reviewed against another base is another result.
+pub fn run_key(base: &str, head: &str) -> String {
+    format!("{base}..{head}")
+}
+
 pub enum ReviewView<'a> {
     None,
     Current(&'a Run),
     Outdated(&'a Run),
 }
 
-/// The review of `current_head`; else the last one, now outdated; else none.
+/// The run filed under `current` (a [`run_key`]); else the last one, now outdated; else none.
 pub fn review_for<'a>(
     runs: &'a HashMap<(String, String), Run>,
     project: &str,
@@ -140,6 +145,7 @@ mod tests {
             updated_at: Utc::now(),
             url: String::new(),
             checks,
+            is_cross_repo: false,
         }
     }
 
@@ -176,6 +182,13 @@ mod tests {
         let s = Snapshot { local: Some(Ok(local())), github: Some(Err("x".into())), ..Default::default() };
         assert!(s.local.as_ref().unwrap().is_ok());
         assert_eq!(next_interval(&s, false, true), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_run_against_another_base_is_not_current() {
+        let runs = HashMap::from([(("p".to_string(), run_key("main", "h")), Run::Failed("x".into()))]);
+        assert!(matches!(review_for(&runs, "p", &run_key("origin/release", "h"), None), ReviewView::None));
+        assert!(matches!(review_for(&runs, "p", &run_key("main", "h"), None), ReviewView::Current(_)));
     }
 
     #[test]
