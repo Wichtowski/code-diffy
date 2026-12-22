@@ -1142,6 +1142,7 @@ name = "diffy-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "diffy-local",
  "gpui",
  "gpui_platform",
