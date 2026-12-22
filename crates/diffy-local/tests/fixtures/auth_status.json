@@ -1,0 +1,5 @@
+{"hosts": {"github.com": [
+  {"state": "success", "active": false, "host": "github.com", "login": "Wichtowski", "tokenSource": "keyring", "scopes": "repo", "gitProtocol": "ssh"},
+  {"state": "error", "active": false, "host": "github.com", "login": "expired-account", "tokenSource": "keyring", "error": "token expired"},
+  {"state": "success", "active": true, "host": "github.com", "login": "oskar-wichtowski-wttech", "tokenSource": "keyring", "scopes": "repo", "gitProtocol": "https"}
+]}}

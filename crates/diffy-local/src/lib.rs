@@ -6,6 +6,7 @@
 
 pub mod engine;
 pub mod git;
+pub mod github;
 pub mod outcome;
 pub mod registry;
 
