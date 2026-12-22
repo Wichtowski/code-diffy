@@ -130,10 +130,16 @@ pub fn fetch(repo: &Path, refspec: &str) -> Result<()> {
     Ok(())
 }
 
-/// Env that turns git hooks off. A branch or PR can carry hook scripts (with `core.hooksPath` set to a
-/// tracked directory), so no git process Diffy starts in a user's clone may run them.
-pub(crate) const HOOKS_OFF: [(&str, &str); 3] =
-    [("GIT_CONFIG_COUNT", "1"), ("GIT_CONFIG_KEY_0", "core.hooksPath"), ("GIT_CONFIG_VALUE_0", "/dev/null")];
+/// Env that stops git running commands a repository's config or content names: hooks (a branch or
+/// PR can carry hook scripts, with `core.hooksPath` pointing at them) and `core.fsmonitor`. Every git
+/// process Diffy starts in a user's clone gets it.
+pub(crate) const NO_REPO_COMMANDS: [(&str, &str); 5] = [
+    ("GIT_CONFIG_COUNT", "2"),
+    ("GIT_CONFIG_KEY_0", "core.hooksPath"),
+    ("GIT_CONFIG_VALUE_0", "/dev/null"),
+    ("GIT_CONFIG_KEY_1", "core.fsmonitor"),
+    ("GIT_CONFIG_VALUE_1", "false"),
+];
 
 fn git(repo: &Path, args: &[&str]) -> Result<String> {
     let out = Command::new("git")
@@ -141,7 +147,7 @@ fn git(repo: &Path, args: &[&str]) -> Result<String> {
         .arg(repo)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .envs(HOOKS_OFF)
+        .envs(NO_REPO_COMMANDS)
         .output()
         .context("running git (is it installed?)")?;
     if !out.status.success() {
@@ -294,6 +300,20 @@ mod tests {
         switch(&dir, &evil).unwrap();
         assert!(dir.join(".hooks/post-checkout").exists());
         assert!(!canary.exists(), "the branch's post-checkout hook ran");
+    }
+
+    #[test]
+    fn status_never_runs_the_repos_fsmonitor() {
+        use std::os::unix::fs::PermissionsExt;
+        let (t, dir) = repo();
+        let canary = t.path().join("fsmonitor-ran");
+        let script = t.path().join("monitor.sh");
+        std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", canary.display())).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&dir, &["config", "core.fsmonitor", script.to_str().unwrap()]);
+        is_dirty(&dir).unwrap();
+        branches(&dir, "main").unwrap();
+        assert!(!canary.exists(), "git ran the repo's core.fsmonitor command");
     }
 
     #[test]

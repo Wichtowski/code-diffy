@@ -346,7 +346,7 @@ impl GitHub for GhCli {
             &["pr", "checkout", &number.to_string(), &format!("--repo={slug}")],
             Some(&self.token(account)?),
             Some(repo),
-            &crate::git::HOOKS_OFF,
+            &crate::git::NO_REPO_COMMANDS,
         )?;
         if !out.status.success() {
             return Err(classify(String::from_utf8_lossy(&out.stderr).trim()));
@@ -478,7 +478,8 @@ mod tests {
         let env = std::fs::read_to_string(t.path().join("out.env")).unwrap();
         assert!(env.contains("GIT_CONFIG_KEY_0=core.hooksPath\n"), "{env}");
         assert!(env.contains("GIT_CONFIG_VALUE_0=/dev/null\n"));
-        assert!(env.contains("GIT_CONFIG_COUNT=1\n"));
+        assert!(env.contains("GIT_CONFIG_COUNT=2\n"));
+        assert!(env.contains("GIT_CONFIG_KEY_1=core.fsmonitor\n"));
         assert!(!env.lines().any(|l| l.starts_with("GH_REPO=") || l.starts_with("GH_HOST=")));
     }
 
