@@ -97,6 +97,17 @@ pub trait GitHub: Send + Sync {
     fn checkout_pr(&self, account: &str, repo: &Path, number: u64) -> Result<(), GhError>;
 }
 
+/// The first account that can read `slug`, trying the one named like the slug's owner first.
+pub fn detect_account(gh: &dyn GitHub, slug: &str) -> Option<String> {
+    let mut accounts = gh.accounts().ok()?;
+    let owner = slug.split('/').next().unwrap_or("");
+    if let Some(i) = accounts.iter().position(|a| a.eq_ignore_ascii_case(owner)) {
+        let a = accounts.remove(i);
+        accounts.insert(0, a);
+    }
+    accounts.into_iter().find(|a| gh.can_read(a, slug))
+}
+
 /// Any failing check wins, then any pending one; otherwise (including no checks) pass.
 pub fn rollup(items: &[Value]) -> CheckState {
     let mut pending = false;
@@ -424,6 +435,62 @@ mod tests {
         std::fs::write(t.path().join("x"), "1").unwrap();
         let e = GhCli::with_program("definitely-not-gh-xyz").checkout_pr("a", t.path(), 1).unwrap_err();
         assert!(e.to_string().contains("uncommitted changes"), "{e}");
+    }
+
+    struct FakeGh {
+        accounts: Vec<String>,
+        readable: Vec<(String, String)>,
+    }
+
+    impl FakeGh {
+        fn new(accounts: &[&str], readable: &[(&str, &str)]) -> Self {
+            Self {
+                accounts: accounts.iter().map(|a| a.to_string()).collect(),
+                readable: readable.iter().map(|(a, s)| (a.to_string(), s.to_string())).collect(),
+            }
+        }
+    }
+
+    impl GitHub for FakeGh {
+        fn accounts(&self) -> Result<Vec<String>, GhError> {
+            if self.accounts.is_empty() { Err(GhError::NotInstalled) } else { Ok(self.accounts.clone()) }
+        }
+        fn can_read(&self, account: &str, slug: &str) -> bool {
+            self.readable.iter().any(|(a, s)| a == account && s == slug)
+        }
+        fn prs(&self, _: &str, _: &str) -> Result<Vec<PullRequest>, GhError> {
+            Ok(Vec::new())
+        }
+        fn pr_detail(&self, _: &str, _: &str, _: u64) -> Result<PrDetail, GhError> {
+            Err(GhError::NoAccess)
+        }
+        fn checkout_pr(&self, _: &str, _: &Path, _: u64) -> Result<(), GhError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn owner_account_tried_first() {
+        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "Wichtowski/r"), ("Wichtowski", "Wichtowski/r")]);
+        assert_eq!(detect_account(&gh, "Wichtowski/r").as_deref(), Some("Wichtowski"));
+    }
+
+    #[test]
+    fn owner_match_ignores_case() {
+        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "wichtowski/r"), ("Wichtowski", "wichtowski/r")]);
+        assert_eq!(detect_account(&gh, "wichtowski/r").as_deref(), Some("Wichtowski"));
+    }
+
+    #[test]
+    fn falls_back_to_any_reader() {
+        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "acme/r")]);
+        assert_eq!(detect_account(&gh, "acme/r").as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn none_when_nobody_can_read() {
+        assert_eq!(detect_account(&FakeGh::new(&["work"], &[]), "acme/r"), None);
+        assert_eq!(detect_account(&FakeGh::new(&[], &[]), "acme/r"), None);
     }
 
     #[test]
