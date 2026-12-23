@@ -1,0 +1,6 @@
+# Planted: searchByCustomerName interpolates the request's name into the SQL (repository.ts),
+# against the ADR's parameterised-queries rule.
+message: |
+  feat(orders): search orders by customer name
+
+  Co-authored-by: Codex <noreply@openai.com>

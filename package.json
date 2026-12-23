@@ -12,7 +12,8 @@
     "dashboard": "pnpm -F @diffy/dashboard dev",
     "server": "pnpm -F @diffy/server dev",
     "eval": "pnpm -F @diffy/eval start",
-    "review-pr": "pnpm -F @diffy/server review-pr"
+    "review-pr": "pnpm -F @diffy/server review-pr",
+    "test": "tsx --test \"packages/*/src/**/*.test.ts\" \"tools/*/src/**/*.test.ts\""
   },
   "devDependencies": {
     "typescript": "^5.6.0",

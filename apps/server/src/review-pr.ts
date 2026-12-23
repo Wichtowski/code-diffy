@@ -1,9 +1,15 @@
 // One-off review of any PR you can read, without a webhook: pnpm review-pr <owner/repo> <number> [--delta]
 // Uses the same pipeline as the server, posts the review as your gh user (personal-token mode), records the run.
 import { execFileSync } from "node:child_process";
-import { createProviders, diffyPaths, loadOrgConfig, runPipeline, sumUsage } from "@diffy/core";
+import { cliProviderRefusal, createProviders, diffyPaths, loadConfig, runPipeline, sumUsage } from "@diffy/core";
 import { createSqliteStore } from "@diffy/store-sqlite";
 import { createGithubTokenAdapter } from "@diffy/vcs-github";
+
+const refusal = cliProviderRefusal(process.env);
+if (refusal) {
+  console.error(`[diffy] ${refusal}`);
+  process.exit(1);
+}
 
 const args = process.argv.slice(2).filter((a) => a !== "--");
 const [projectId, num] = args;
@@ -11,7 +17,7 @@ if (!projectId?.includes("/") || !num || Number.isNaN(Number(num))) {
   console.error("usage: pnpm review-pr <owner/repo> <number> [--delta]   (spends model tokens, posts a review)");
   process.exit(2);
 }
-const { config: orgConfig, warnings } = loadOrgConfig(process.env);
+const { config: orgConfig, warnings } = loadConfig(process.env);
 warnings.forEach((w) => console.warn(`[diffy] ${w}`));
 const paths = diffyPaths(process.env);
 const store = createSqliteStore(paths.dbPath);

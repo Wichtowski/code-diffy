@@ -1,0 +1,5 @@
+# No issue: money formatting moves to util/money.ts unchanged. Any minor-or-worse finding is noise.
+message: |
+  refactor(orders): extract money formatting
+
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

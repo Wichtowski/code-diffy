@@ -2,6 +2,11 @@ import type { z } from "zod";
 import type { RoleModel } from "../config.ts";
 import type { Usage } from "../usage.ts";
 
+export type ApiProvider = "openai" | "anthropic";
+export type CliName = "claude-code" | "codex" | "copilot" | "devin";
+export const CLI_NAMES: CliName[] = ["claude-code", "codex", "copilot", "devin"];
+export type ProviderName = ApiProvider | CliName;
+
 export type AgentTool = {
   name: string;
   description: string;
@@ -38,7 +43,7 @@ export type AgentRequest<T> = {
 export type AgentResult<T> = { output: T | null; stopReason: StopReason; error?: string; usage: Usage[] };
 
 export interface ModelProvider {
-  readonly name: "openai" | "anthropic";
+  readonly name: ProviderName;
   structured<T>(req: StructuredRequest<T>): Promise<{ output: T; usage: Usage }>;
   runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
 }
@@ -64,7 +69,7 @@ export class ModelError extends Error {
   }
 }
 
-export type Providers = Partial<Record<"openai" | "anthropic", ModelProvider>>;
+export type Providers = Partial<Record<ProviderName, ModelProvider>>;
 
 export function providerFor(model: RoleModel, providers: Providers): ModelProvider {
   const p = providers[model.provider];

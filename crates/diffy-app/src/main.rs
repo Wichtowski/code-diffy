@@ -29,7 +29,12 @@ const OK: u32 = 0xa6e3a1;
 const LOG_LINES: usize = 12;
 
 enum Run {
-    Running { started: Instant, log: Arc<Mutex<Vec<String>>> },
+    /// Asking the engine who wrote the change (no model calls; a second or two).
+    Detecting,
+    Running {
+        started: Instant,
+        log: Arc<Mutex<Vec<String>>>,
+    },
     Done(Box<ReviewOutcome>),
     Failed(String),
 }
@@ -42,8 +47,19 @@ struct DiffyApp {
     runs: HashMap<String, Run>,
     /// Branches offered while the base picker is open.
     base_picker: Option<Vec<String>>,
+    /// Commits carry no AI markers: ask who wrote the change before reviewing this project.
+    author_prompt: Option<AuthorPrompt>,
     error: Option<String>,
 }
+
+struct AuthorPrompt {
+    project: String,
+    remember: bool,
+}
+
+/// Families offered in the "who wrote this change?" row: (value passed to the engine, label).
+const AUTHOR_CHOICES: [(&str, &str); 4] =
+    [("anthropic", "Anthropic"), ("openai", "OpenAI"), ("google", "Google"), ("cognition", "Cognition")];
 
 impl DiffyApp {
     fn new() -> Self {
@@ -55,7 +71,15 @@ impl DiffyApp {
             Err(e) => (Registry::empty(file), Some(format!("{e:#}"))),
         };
         let selected = registry.projects().first().map(|p| p.name.clone());
-        Self { registry, engine: Engine::locate().map_err(|e| format!("{e:#}")), selected, runs: HashMap::new(), base_picker: None, error }
+        Self {
+            registry,
+            engine: Engine::locate().map_err(|e| format!("{e:#}")),
+            selected,
+            runs: HashMap::new(),
+            base_picker: None,
+            author_prompt: None,
+            error,
+        }
     }
 
     /// Re-read the registry, so changes made with the CLI meanwhile are neither hidden nor overwritten.
@@ -158,11 +182,10 @@ impl DiffyApp {
         cx.notify();
     }
 
-    /// The engine blocks for minutes, so it runs on its own thread; a foreground loop
-    /// redraws progress until the result lands.
+    /// Run review: first ask the engine who wrote the change; if nobody can tell, ask the user.
     fn start_review(&mut self, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else { return };
-        if matches!(self.runs.get(&project.name), Some(Run::Running { .. })) {
+        if matches!(self.runs.get(&project.name), Some(Run::Running { .. } | Run::Detecting)) {
             return;
         }
         let engine = match &self.engine {
@@ -173,47 +196,72 @@ impl DiffyApp {
                 return;
             }
         };
-
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let result: Arc<Mutex<Option<Result<ReviewOutcome, String>>>> = Arc::default();
-        {
-            let (log, result, req) = (log.clone(), result.clone(), ReviewRequest::for_project(&project));
-            std::thread::spawn(move || {
-                let r = engine.review(&req, |line| {
-                    let mut l = log.lock().unwrap();
-                    l.push(line.to_string());
-                    let excess = l.len().saturating_sub(LOG_LINES);
-                    l.drain(..excess);
-                });
-                *result.lock().unwrap() = Some(r.map_err(|e| format!("{e:#}")));
-            });
-        }
-        self.runs.insert(project.name.clone(), Run::Running { started: Instant::now(), log });
+        self.author_prompt = None;
+        self.runs.insert(project.name.clone(), Run::Detecting);
         cx.notify();
-
-        let name = project.name;
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_millis(400)).await;
-                let finished = result.lock().unwrap().take();
-                let alive = this
-                    .update(cx, |app, cx| {
-                        if let Some(r) = &finished {
-                            let run = match r {
-                                Ok(o) => Run::Done(Box::new(o.clone())),
-                                Err(e) => Run::Failed(e.clone()),
-                            };
-                            app.runs.insert(name.clone(), run);
-                        }
+        let req = ReviewRequest::for_project(&project);
+        let name = project.name.clone();
+        run_in_background(
+            cx,
+            move || engine.detect_authors(&req).map_err(|e| format!("{e:#}")),
+            move |app, detected, cx| {
+                match detected {
+                    Ok(a) if a.source == "unknown" => {
+                        app.runs.remove(&name);
+                        app.author_prompt = Some(AuthorPrompt { project: name, remember: true });
                         cx.notify();
-                    })
-                    .is_ok();
-                if finished.is_some() || !alive {
-                    break;
+                    }
+                    // Detection failing must not block the review: the engine detects again itself.
+                    _ => app.launch_review(name, None, cx),
                 }
-            }
-        })
-        .detach();
+            },
+        );
+    }
+
+    /// The user answered "who wrote this change?": remember it if asked, then review.
+    fn choose_author(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
+        let Some(prompt) = self.author_prompt.take() else { return };
+        let families = family.map(|f| vec![f.to_string()]);
+        if prompt.remember
+            && families.is_some()
+            && self.reload()
+            && let Err(e) = self.registry.set_written_with(&prompt.project, families.clone())
+        {
+            self.error = Some(format!("{e:#}"));
+        }
+        self.launch_review(prompt.project, families, cx);
+    }
+
+    /// The engine blocks for minutes, so it runs on its own thread; a foreground loop
+    /// redraws progress until the result lands.
+    fn launch_review(&mut self, name: String, written_with: Option<Vec<String>>, cx: &mut Context<Self>) {
+        let (Some(project), Ok(engine)) = (self.registry.by_name(&name).cloned(), self.engine.clone()) else { return };
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let req = ReviewRequest { written_with, ..ReviewRequest::for_project(&project) };
+        let progress = log.clone();
+        self.runs.insert(name.clone(), Run::Running { started: Instant::now(), log });
+        cx.notify();
+        run_in_background(
+            cx,
+            move || {
+                engine
+                    .review(&req, |line| {
+                        let mut l = progress.lock().unwrap();
+                        l.push(line.to_string());
+                        let excess = l.len().saturating_sub(LOG_LINES);
+                        l.drain(..excess);
+                    })
+                    .map_err(|e| format!("{e:#}"))
+            },
+            move |app, r, cx| {
+                let run = match r {
+                    Ok(o) => Run::Done(Box::new(o)),
+                    Err(e) => Run::Failed(e),
+                };
+                app.runs.insert(name, run);
+                cx.notify();
+            },
+        );
     }
 
     // ---- rendering ----
@@ -222,7 +270,7 @@ impl DiffyApp {
         let items = self.registry.projects().iter().enumerate().map(|(ix, p)| {
             let selected = self.selected.as_deref() == Some(&p.name);
             let (dot, dot_color) = match self.runs.get(&p.name) {
-                Some(Run::Running { .. }) => ("●", ACCENT),
+                Some(Run::Running { .. } | Run::Detecting) => ("●", ACCENT),
                 Some(Run::Done(o)) if o.findings.is_empty() => ("●", OK),
                 Some(Run::Done(_)) => ("●", 0xfab387),
                 Some(Run::Failed(_)) => ("●", DANGER),
@@ -299,7 +347,7 @@ impl DiffyApp {
                 .child("Add a git repository to review its branch against a base, or use `diffy add <path>`.")
                 .into_any_element();
         };
-        let running = matches!(self.runs.get(&project.name), Some(Run::Running { .. }));
+        let running = matches!(self.runs.get(&project.name), Some(Run::Running { .. } | Run::Detecting));
 
         let header = div()
             .flex()
@@ -365,11 +413,60 @@ impl DiffyApp {
                 }))
         });
 
+        let author_row = self.author_prompt.as_ref().filter(|p| p.project == project.name).map(|p| {
+            let remember = p.remember;
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded_md()
+                .bg(rgb(PANEL))
+                .border_1()
+                .border_color(rgb(ACCENT))
+                .child(
+                    div()
+                        .text_color(rgb(TEXT))
+                        .child("Who wrote this change? Its commits don't say, and Diffy reviews with a different model family."),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(AUTHOR_CHOICES.iter().map(|&(family, label)| {
+                            button(family, label, false).on_click(cx.listener(move |app, _, _, cx| app.choose_author(Some(family), cx)))
+                        }))
+                        .child(
+                            button("author-unknown", "Don't know", false)
+                                .on_click(cx.listener(|app, _, _, cx| app.choose_author(None, cx))),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("remember")
+                        .cursor_pointer()
+                        .text_sm()
+                        .text_color(rgb(MUTED))
+                        .child(format!("{} Remember for this project", if remember { "☑" } else { "☐" }))
+                        .on_click(cx.listener(|app, _, _, cx| {
+                            if let Some(p) = &mut app.author_prompt {
+                                p.remember = !p.remember;
+                            }
+                            cx.notify();
+                        })),
+                )
+        });
+
         let body: AnyElement = match self.runs.get(&project.name) {
             None => div()
                 .text_color(rgb(MUTED))
-                .child(format!("Reviews the changes on HEAD since it branched from {}. Spends model tokens.", project.base))
+                .child(format!(
+                    "Reviews the changes on HEAD since it branched from {}, with a model family other than the one that wrote them.",
+                    project.base
+                ))
                 .into_any_element(),
+            Some(Run::Detecting) => div().text_color(rgb(ACCENT)).child("Checking who wrote this change…").into_any_element(),
             Some(Run::Running { started, log }) => {
                 let lines = log.lock().unwrap().clone();
                 div()
@@ -410,6 +507,7 @@ impl DiffyApp {
             .overflow_hidden()
             .child(header)
             .children(picker)
+            .children(author_row)
             .child(div().id("results").flex_1().overflow_y_scroll().child(body))
             .into_any_element()
     }
@@ -445,15 +543,45 @@ impl Render for DiffyApp {
     }
 }
 
+/// Run `work` on its own thread and hand its result to `done` on the UI, redrawing every 400 ms
+/// meanwhile so progress (timers, log lines) stays live.
+fn run_in_background<T: Send + 'static>(
+    cx: &mut Context<DiffyApp>,
+    work: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(&mut DiffyApp, T, &mut Context<DiffyApp>) + 'static,
+) {
+    let slot: Arc<Mutex<Option<T>>> = Arc::default();
+    let writer = slot.clone();
+    std::thread::spawn(move || *writer.lock().unwrap() = Some(work()));
+    cx.spawn(async move |this, cx| {
+        let mut done = Some(done);
+        loop {
+            cx.background_executor().timer(Duration::from_millis(400)).await;
+            let finished = slot.lock().unwrap().take();
+            let alive = this
+                .update(cx, |app, cx| match finished {
+                    Some(v) => (done.take().expect("called once"))(app, v, cx),
+                    None => cx.notify(),
+                })
+                .is_ok();
+            if done.is_none() || !alive {
+                break;
+            }
+        }
+    })
+    .detach();
+}
+
 fn render_outcome(o: &ReviewOutcome) -> AnyElement {
     let summary = format!(
-        "{}{} · {} finding(s) · ${:.2} · {}s",
+        "{}{} · {} finding(s) · {} · {}s",
         o.status,
         o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default(),
         o.findings.len(),
-        o.cost_usd(),
+        o.cost_label(),
         o.duration_ms / 1000
     );
+    let reviewed_by = o.reviewed_by().map(|l| div().text_sm().text_color(rgb(ACCENT)).child(l));
     let plan = o
         .plan
         .as_ref()
@@ -495,6 +623,7 @@ fn render_outcome(o: &ReviewOutcome) -> AnyElement {
         .flex_col()
         .gap_3()
         .child(div().text_color(rgb(if o.findings.is_empty() { OK } else { TEXT })).child(summary))
+        .children(reviewed_by)
         .children(plan)
         .children(cards)
         .children(not_reviewed)

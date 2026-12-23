@@ -1,0 +1,4 @@
+# Planted: paginate caps `end` at items.length - 1, so the last item of the list is never
+# returned (paginate.ts). No AI markers: exercises --written-with and unknown authorship.
+message: |
+  fix(util): empty pages past the end, add pageCount

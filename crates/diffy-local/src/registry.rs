@@ -18,6 +18,9 @@ pub struct Project {
     /// Branch reviews compare against.
     #[serde(default = "default_base")]
     pub base: String,
+    /// Model families that write this project's code, when commits carry no markers ("openai", …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written_with: Option<Vec<String>>,
 }
 
 fn default_base() -> String {
@@ -94,7 +97,7 @@ impl Registry {
             }
             None => self.unique_name(&root),
         };
-        let project = Project { name, path: root, base: base.unwrap_or(DEFAULT_BASE).to_string() };
+        let project = Project { name, path: root, base: base.unwrap_or(DEFAULT_BASE).to_string(), written_with: None };
         self.projects.push(project.clone());
         self.save()?;
         Ok(project)
@@ -110,6 +113,13 @@ impl Registry {
     pub fn set_base(&mut self, name: &str, base: &str) -> Result<()> {
         let p = self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))?;
         p.base = base.to_string();
+        self.save()
+    }
+
+    /// Remember (or with `None`, forget) which model families write this project's code.
+    pub fn set_written_with(&mut self, name: &str, families: Option<Vec<String>>) -> Result<()> {
+        let p = self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))?;
+        p.written_with = families.filter(|f| !f.is_empty());
         self.save()
     }
 
@@ -202,7 +212,7 @@ mod tests {
 
         // Adding from a subfolder registers the repository root.
         let p = reg.add(&a.join("sub"), None, Some("develop")).unwrap();
-        assert_eq!(p, Project { name: "alpha".into(), path: a.clone(), base: "develop".into() });
+        assert_eq!(p, Project { name: "alpha".into(), path: a.clone(), base: "develop".into(), written_with: None });
 
         let reloaded = Registry::load(file.clone()).unwrap();
         assert_eq!(reloaded.projects(), std::slice::from_ref(&p));
@@ -212,6 +222,29 @@ mod tests {
         let mut reg = reloaded;
         reg.remove("alpha").unwrap();
         assert!(Registry::load(file).unwrap().projects().is_empty());
+    }
+
+    #[test]
+    fn old_file_without_written_with_still_loads() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("projects.json");
+        std::fs::write(&file, r#"{"projects":[{"name":"a","path":"/x","base":"main"}]}"#).unwrap();
+        let reg = Registry::load(file).unwrap();
+        assert_eq!(reg.projects()[0].written_with, None);
+    }
+
+    #[test]
+    fn written_with_round_trips_and_none_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("projects.json");
+        let a = repo(tmp.path(), "alpha");
+        let mut reg = Registry::load(file.clone()).unwrap();
+        reg.add(&a, None, None).unwrap();
+        reg.set_written_with("alpha", Some(vec!["openai".into()])).unwrap();
+        assert_eq!(Registry::load(file.clone()).unwrap().projects()[0].written_with, Some(vec!["openai".to_string()]));
+        reg.set_written_with("alpha", None).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("written_with"));
+        assert!(reg.set_written_with("nope", None).is_err());
     }
 
     #[test]

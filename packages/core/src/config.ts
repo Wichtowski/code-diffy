@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { z } from "zod";
+import { CLI_NAMES, type CliName, type ProviderName } from "./model/provider.ts";
+import type { Reviewer } from "./model/route.ts";
 import type { SkillPack } from "./skills.ts";
 import type { PriceTable } from "./usage.ts";
 
@@ -10,7 +11,7 @@ export type ModelRole = "analysis" | "brief" | "orchestrator" | "workerSmall" | 
 export const MODEL_ROLES: ModelRole[] = ["analysis", "brief", "orchestrator", "workerSmall", "workerMedium", "verify"];
 
 export type Effort = "low" | "medium" | "high";
-export type RoleModel = { provider: "openai" | "anthropic"; model: string; effort?: Effort };
+export type RoleModel = { provider: ProviderName; model: string; effort?: Effort };
 
 export type DiffyConfig = {
   ignore: string[];
@@ -76,14 +77,33 @@ export const TIER_DEFAULTS: Record<"openai" | "anthropic", Record<Tier, string>>
   anthropic: { small: "claude-haiku-5-5", medium: "claude-sonnet-5-5", large: "claude-opus-5-5" },
 };
 
-/** USD per million tokens for models whose prices are known; add others in diffy.org.yml. */
+/**
+ * USD per million tokens for the default tier models. OpenAI: Standard tier, checked 2026-11-18
+ * (https://developers.openai.com/api/docs/pricing); long-context and cache-write surcharges not modelled.
+ */
 export const KNOWN_PRICES: PriceTable = {
+  "gpt-6.2-astra": { input: 8, cachedInput: 0.4, output: 40 },
+  "gpt-6.2-sol": { input: 2, cachedInput: 0.1, output: 10 },
+  "gpt-6-luna": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "claude-haiku-5-5": { input: 0.1, cachedInput: 0.01, output: 0.5 },
   "claude-sonnet-5-5": { input: 2, cachedInput: 0.1, output: 10 },
   "claude-opus-5-5": { input: 4, cachedInput: 0.2, output: 20 },
 };
 
-export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
+/** Role models for a CLI reviewer: small for analysis and small workers, medium for judgement, large for planning. CLIs take no effort. */
+function cliModels(r: Reviewer): Record<ModelRole, RoleModel> {
+  const m = (model: string): RoleModel => ({ provider: r.cli, model });
+  return {
+    analysis: m(r.models.small),
+    workerSmall: m(r.models.small),
+    workerMedium: m(r.models.medium),
+    brief: m(r.models.medium),
+    verify: m(r.models.medium),
+    orchestrator: m(r.models.large),
+  };
+}
+
+export function defaultConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): DiffyConfig {
   const provider: "openai" | "anthropic" = env.DIFFY_PROVIDER === "anthropic" ? "anthropic" : "openai";
   const d = TIER_DEFAULTS[provider];
   const small = env.DIFFY_MODEL_SMALL || env.DIFFY_OPENAI_SMALL_MODEL || d.small;
@@ -99,14 +119,16 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
     maxConcurrentWorkers: 4,
     maxAgentTurns: { worker: 30, lead: 40 },
     // small: cheap and parallel · medium: judgement on one unit · large: planning and merging.
-    models: {
-      analysis: { provider, model: small },
-      workerSmall: { provider, model: small },
-      workerMedium: { provider, model: medium, effort: "medium" },
-      brief: { provider, model: medium },
-      verify: { provider, model: medium, effort: "medium" },
-      orchestrator: { provider, model: large, effort: "high" },
-    },
+    models: reviewer
+      ? cliModels(reviewer)
+      : {
+          analysis: { provider, model: small },
+          workerSmall: { provider, model: small },
+          workerMedium: { provider, model: medium, effort: "medium" },
+          brief: { provider, model: medium },
+          verify: { provider, model: medium, effort: "medium" },
+          orchestrator: { provider, model: large, effort: "high" },
+        },
     contextFiles: ["README.md", "AGENTS.md", "CLAUDE.md", "docs/adr/**/*.md"],
     budgetUsdPerMonth: 20,
     prices: { ...KNOWN_PRICES },
@@ -121,7 +143,7 @@ export function defaultConfig(env: NodeJS.ProcessEnv): DiffyConfig {
 
 const RoleModelSchema = z
   .object({
-    provider: z.enum(["openai", "anthropic"]),
+    provider: z.enum(["openai", "anthropic", "claude-code", "codex", "copilot", "devin"]),
     model: z.string().min(1),
     effort: z.enum(["low", "medium", "high"]).optional(),
   })
@@ -200,6 +222,11 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     const wanted = repo.models?.[role];
     if (!wanted) continue;
     const current = org.models[role];
+    // The provider decides who reviews (and, for local CLIs, which model family); only the org sets it.
+    if (wanted.provider !== current.provider) {
+      errors.push(`models.${role}: provider ${wanted.provider} differs from the org's ${current.provider}; keeping ${current.model}`);
+      continue;
+    }
     const sameModel = wanted.model === current.model && wanted.provider === current.provider;
     if (!sameModel && !isCheaper(org.prices, wanted.model, current.model)) {
       errors.push(`models.${role}: ${wanted.model} is not an allowed downgrade from ${current.model}; keeping ${current.model}`);
@@ -239,24 +266,25 @@ export const DIFFY_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 const fromRoot = (p: string) => (isAbsolute(p) ? p : resolve(DIFFY_ROOT, p));
 
-export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string; orgConfigPath: string } {
+export function diffyPaths(env: NodeJS.ProcessEnv): { dbPath: string; workdir: string } {
   return {
     dbPath: fromRoot(env.DIFFY_DB_PATH || ".diffy/diffy.db"),
     workdir: fromRoot(env.DIFFY_WORKDIR || ".diffy/work"),
-    orgConfigPath: fromRoot(env.DIFFY_ORG_CONFIG || "diffy.org.yml"),
   };
 }
 
-/** Org config = defaults + optional diffy.org.yml (trusted, org-owned: prices, packs, budgets, models, locked skills). */
-export function loadOrgConfig(env: NodeJS.ProcessEnv): { config: DiffyConfig; warnings: string[] } {
-  const base = defaultConfig(env);
-  const path = diffyPaths(env).orgConfigPath;
-  let config = base;
-  if (existsSync(path)) {
-    const o = (parseYaml(readFileSync(path, "utf8")) ?? {}) as Partial<DiffyConfig>;
-    config = { ...base, ...o, models: { ...base.models, ...(o.models ?? {}) }, triggers: { ...base.triggers, ...(o.triggers ?? {}) } };
-  }
-  const unpriced = [...new Set(MODEL_ROLES.map((r) => config.models[r].model))].filter((m) => !config.prices[m]);
-  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (set prices in diffy.org.yml)`] : [];
+/** The trusted base config (defaults plus env), with a warning for models that have no known price. */
+export function loadConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): { config: DiffyConfig; warnings: string[] } {
+  const config = defaultConfig(env, reviewer);
+  const apiModels = MODEL_ROLES.map((r) => config.models[r]).filter((m) => !CLI_NAMES.includes(m.provider as CliName));
+  const unpriced = [...new Set(apiModels.map((m) => m.model))].filter((m) => !config.prices[m]);
+  const warnings = unpriced.length ? [`no prices for ${unpriced.join(", ")}: costs and budgets count them as $0 (add them to KNOWN_PRICES)`] : [];
   return { config, warnings };
+}
+
+/** The webhook server and review-pr run on API keys only: personal CLI subscriptions behind a shared server break the vendors' terms. */
+export function cliProviderRefusal(env: NodeJS.ProcessEnv): string | null {
+  const p = env.DIFFY_PROVIDER;
+  if (p !== "auto" && !CLI_NAMES.includes(p as CliName)) return null;
+  return `CLI reviewers are for local use only (personal subscriptions); set DIFFY_PROVIDER=openai or anthropic (got ${p})`;
 }
