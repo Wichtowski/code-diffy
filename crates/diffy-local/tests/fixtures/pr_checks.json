@@ -1,0 +1,4 @@
+[
+  {"name": "lint", "workflow": "ci", "bucket": "pending", "startedAt": "2026-12-21T10:01:00Z", "completedAt": "0001-01-01T00:00:00Z", "link": "https://github.com/acme/r/actions/runs/1/job/2"},
+  {"name": "test", "workflow": "ci", "bucket": "pass", "startedAt": "2026-12-21T10:01:00Z", "completedAt": "2026-12-21T10:03:12Z", "link": "https://github.com/acme/r/actions/runs/1/job/3"}
+]

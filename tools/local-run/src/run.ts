@@ -30,7 +30,11 @@ async function branchOf(repo: string, head: string): Promise<string | undefined>
     const b = (await git(repo, ["rev-parse", "--abbrev-ref", "HEAD"], { allowFail: true })).stdout.trim();
     return b && b !== "HEAD" ? b : undefined;
   }
-  return (await git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${head}`], { allowFail: true })).code === 0 ? head : undefined;
+  // The app passes full refnames (refs/heads/x, refs/remotes/origin/x) so a tag can't shadow a branch.
+  const remote = /^refs\/remotes\/[^/]+\/(.+)$/.exec(head);
+  const name = remote ? remote[1]! : head.replace(/^refs\/heads\//, "");
+  const ref = remote || head.startsWith("refs/heads/") ? head : `refs/heads/${head}`;
+  return (await git(repo, ["show-ref", "--verify", "--quiet", ref], { allowFail: true })).code === 0 ? name : undefined;
 }
 
 async function range(repo: string, base: string, head: string) {

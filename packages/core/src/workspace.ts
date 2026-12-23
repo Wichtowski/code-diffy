@@ -12,9 +12,12 @@ export function redactUrl(url: string): string {
 
 const redactText = (s: string) => s.replace(/(:\/\/)[^/@\s]+@/g, "$1");
 
+/** Before every subcommand: a checked-out branch or PR may carry hook scripts (with core.hooksPath pointing at them), and a repo's config may name an fsmonitor command. Diffy runs neither. */
+const NO_REPO_COMMANDS = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+
 export async function git(cwd: string, args: string[], opts: { allowFail?: boolean } = {}): Promise<{ stdout: string; code: number }> {
   try {
-    const { stdout } = await run("git", args, { cwd, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" });
+    const { stdout } = await run("git", [...NO_REPO_COMMANDS, ...args], { cwd, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" });
     return { stdout, code: 0 };
   } catch (e) {
     const err = e as { code?: number; stdout?: string; stderr?: string };

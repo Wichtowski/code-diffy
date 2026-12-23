@@ -31,6 +31,22 @@
 4. A PR force-pushed after a Diffy review: expect "outdated", not the old result shown as current. Tested in Task 6.
 5. Base branch missing locally, or a branch with no common history: expect "—" for ahead/behind, not a failed Branches tab. Tested in Task 2.
 
+## Scope (cut on 2026-12-22)
+
+This plan ships the parts that make a PR reviewable from the app. The rest waits until those prove useful.
+
+- Task 1 is done: the workspace was committed in `5da9191` and moved to the repo root in `16ffdc7`.
+- Task 2: drop `log` and `Commit` stays only as `Branch.last`; drop the `log_limits_and_orders` test.
+- Task 3: drop `WorkflowRun`, `runs`, `parse_runs`, the `run_list.json` fixture and the `parses_runs` test; `gh_smoke` calls only `prs`.
+- Task 4: as written.
+- Task 5: `Tab { PullRequests, Branches, Review }`. Widgets: `button`, `badge`, `relative_time`, `duration`. No `spinner` and no `pulse_dot`: pending shows a static `…`. Build on the app as it is after the cross-provider branch (`Run::Detecting`, `AuthorPrompt`, `launch_review`, `run_in_background`).
+- Task 6: `LocalData` has no `log`; `GitHubData` has no `runs`; `next_interval` goes to 5 s on reviewing or a pending PR; no `has_activity` (it only drove the sidebar pulse). `github_error_keeps_local` asserts the local half and that the interval stays 30 s; `running_run_is_5s` is dropped.
+- Task 7: Branches tab only.
+- Task 8: as written, with `…` in place of spinners.
+- Task 9: deferred (Actions tab, sidebar activity).
+- Task 10: the "Tabs" section covers the three tabs above.
+- Also deferred: the Commits tab and all animation.
+
 ---
 
 ### Task 1: Baseline commit of the existing Rust workspace
