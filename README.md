@@ -34,12 +34,13 @@ GitHub ──webhook──▶ apps/server ──queue──▶ pipeline (package
 
 | Package | Role |
 |---|---|
-| `packages/core` | VCS-agnostic pipeline, config, skills, model providers (OpenAI, Anthropic), tools |
+| `packages/core` | VCS-agnostic pipeline, config, skills, model providers (OpenAI and Anthropic APIs; Claude Code, Codex, Copilot and Devin CLIs), tools |
 | `packages/vcs-github` | GitHub App adapter and review formatting (GitLab/Bitbucket adapters plug in here) |
 | `packages/store-sqlite` | Runs, usage, briefs, findings, feedback |
 | `apps/server` | Webhook receiver, queue, feedback sync, dashboard |
 | `apps/dashboard` | Local web dashboard |
 | `tools/local-run` | Review any local branch without GitHub |
+| `crates/` | `diffy` CLI and desktop app for local projects ([crates/README.md](crates/README.md)) |
 | `tools/eval` | Score Diffy against the planted-bug cases in `eval/` |
 
 **Security.** Agents only have read-only tools confined to the checkout (no shell, no network, no `.git`). Everything from the PR — code, text, tool output, skills, other agents' output — is wrapped as untrusted data. The GitHub token never stays on disk and never reaches a model. Fork PRs are not reviewed.
@@ -76,9 +77,8 @@ The webhook server and `pnpm review-pr` use API keys only: personal subscription
 
 ## Status and roadmap
 
-- **M1a (this):** demo-ready on a laptop — GitHub, orchestrator + workers on OpenAI, skills, feedback, dashboard, demo repo, eval.
-- **M1b:** workers can run the PR's tests in a sandbox (Docker, then Firecracker) to prove findings.
-- **M2:** AWS R&D account — Bedrock, SQS + Fargate, central config repo, budget-based model routing.
-- **M3–M4:** learnings from replies, Jira context, GitLab and Bitbucket adapters, billing reports.
+Working today: local reviews through subscription CLIs (CLI and desktop app), the GitHub App server on API keys, skills, feedback, dashboard and eval.
+
+What comes next, and what has not been verified yet: [docs/plan.md](docs/plan.md).
 
 Design: [docs/superpowers/specs/2026-11-17-diffy-design.md](docs/superpowers/specs/2026-11-17-diffy-design.md).

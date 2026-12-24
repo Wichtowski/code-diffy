@@ -56,7 +56,7 @@ on GitHub while keeping the seams for the rest.
 - **VCS first**: GitHub (GitHub.com; GitHub App auth).
 - Agent runtime must be sandboxed: read-only tools, network egress limited to GitHub API and Bedrock (and the ticket system, if enabled).
 - Long-running reviews (minutes) → containers, not Lambda, for the worker.
-- **Funding: no personal spend.** The only paid model access in M1 is the org R&D **OpenAI API key** (user's constraint). So M1 is **OpenAI-first**: every role can run on OpenAI models, including tool-using agents. The Anthropic provider is still built and switched on by config once the org provides a key or Bedrock. Personal consumer subscriptions (ChatGPT/Claude logins) are never used to power Diffy. Development and tests run on a fake provider at zero cost; real calls happen only for deliberate reviews and eval runs. The OpenAI project gets a monthly spending limit.
+- **Funding: no personal spend.** The only paid model access in M1 is the org R&D **OpenAI API key** (user's constraint). So M1 is **OpenAI-first**: every role can run on OpenAI models, including tool-using agents. The Anthropic provider is still built and switched on by config once the org provides a key or Bedrock. Personal consumer subscriptions (ChatGPT/Claude logins) are never used to power the Diffy server; local reviews may use them since the [cross-provider spec](2026-12-21-cross-provider-cli-review-design.md). Development and tests run on a fake provider at zero cost; real calls happen only for deliberate reviews and eval runs. The OpenAI project gets a monthly spending limit.
 - **Target AWS account: the org's R&D account, which isn't available yet.** So the system must also run fully **locally** (designer's call):
   - Models go through a `ModelProvider` interface with two implementations: **Anthropic API** (local/dev, used with the fake demo repo only, so no client code is involved) and **Bedrock** (AWS target).
   - **OpenAI** is a third `ModelProvider` (user's decision). With the R&D OpenAI key as the only funded access, it serves every role in M1, including the orchestrator and tool-using workers (see §5.3).
@@ -222,7 +222,6 @@ Agents must have **skills** at their disposal and must use them.
 - **Combination rule (user's decision: org baseline + repo conventions)**:
   - Bundled and org-pack skills form the **org layer**; if both have the same name, the org pack wins.
   - A repo skill that overlaps an org skill (same name, or description similarity above a threshold) becomes an **addendum** to it: `load_skill` returns the org text, then a section "This repo's conventions (these take precedence for repo-specific details)".
-  - An org skill marked **`locked: true`** in org config gets no addendum; the repo version is dropped and noted.
   - Repo skills with no overlap are added as their own skills.
   - Exact duplicates (same normalized content) are dropped and noted.
 - **Disposition**: every agent's system prompt contains the skill catalog (name + one-line description, stable and cacheable); tools `load_skill(name)` and `read_skill_file(name, path)`. Prompts say tool names inside skills refer to other environments; apply the guidance with the agent's own tools.

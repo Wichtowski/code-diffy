@@ -1,6 +1,6 @@
 # Desktop app: Git and GitHub integration
 
-Date: 2026-12-21. Status: approved for planning.
+Date: 2026-12-21. Status: built, except the Commits and Actions tabs, `gh run list` data and all motion, which were cut from this version (see [the plan](../../plan.md)). `can_read` was dropped too: account detection just tries to list the PRs. Where this spec and [crates/README.md](../../../crates/README.md) differ, the README describes what exists.
 
 ## Intent
 

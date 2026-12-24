@@ -46,7 +46,7 @@ cargo run --release -p diffy-app
 
 ### Tabs
 
-Each project has up to three tabs. Pull requests shows only when `origin` is on GitHub.
+Each project has up to three tabs. Pull requests shows only when `origin` is on GitHub; SSH host aliases from `~/.ssh/config` are resolved.
 
 - **Pull requests**: the open PRs (up to 50). Each row shows checks (✓ ✗ …), draft and review badges, and Diffy's result for that PR's head. That result reads "outdated" once someone pushes again. Click a row to see the PR's description, commits and checks; links open GitHub. **Review** fetches the PR and reviews exactly its head against `origin/<base>`. **Check out** runs `gh pr checkout`.
 - **Branches**: local branches first, then `origin`'s, each with ↑ahead ↓behind the base (— when git can't tell), the last commit, and the PR it heads. **Check out** switches to the branch; **Review** reviews it against the project's base.
