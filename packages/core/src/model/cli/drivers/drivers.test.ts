@@ -112,6 +112,15 @@ test("usage is read from claude's JSON result and codex's turn events", () => {
   assert.equal(DRIVERS["claude-code"].parseUsage("not json"), null);
 });
 
+test("the reason a CLI gives on stdout for a failure is found", () => {
+  const codex = '{"type":"turn.started"}\n{"type":"error","message":"usage limit"}\n{"type":"turn.failed","error":{"message":"usage limit"}}\n';
+  assert.equal(DRIVERS.codex.parseError!(codex), "usage limit");
+  assert.equal(DRIVERS.codex.parseError!('{"type":"turn.completed","usage":{}}'), null);
+  assert.equal(DRIVERS["claude-code"].parseError!('{"type":"result","is_error":true,"result":"no such model"}'), "no such model");
+  assert.equal(DRIVERS["claude-code"].parseError!('{"type":"result","is_error":false,"result":"done"}'), null);
+  assert.equal(DRIVERS["claude-code"].parseError!("not json"), null);
+});
+
 test("a CLI below its tested minimum version is reported unavailable", async () => {
   const exec: Exec = async (_cmd, args) => (args[0] === "--version" ? { code: 0, stdout: "0.1.0 (Claude Code)", stderr: "" } : { code: 0, stdout: '{"loggedIn": true}', stderr: "" });
   const a = await DRIVERS["claude-code"].available(exec);

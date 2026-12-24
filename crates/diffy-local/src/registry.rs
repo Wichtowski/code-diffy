@@ -182,25 +182,6 @@ pub fn git_root(dir: &Path) -> Result<PathBuf> {
     Ok(root.canonicalize().unwrap_or(root))
 }
 
-/// Local branches, then remote-tracking ones (`origin/main`), as candidates for a project's base.
-pub fn branches(repo: &Path) -> Result<Vec<String>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"])
-        .output()
-        .context("running git (is it installed?)")?;
-    if !out.status.success() {
-        bail!("listing branches in {} failed: {}", repo.display(), String::from_utf8_lossy(&out.stderr).trim());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|r| !r.ends_with("/HEAD")) // `origin/HEAD` only points at another branch
-        .filter_map(|r| r.strip_prefix("refs/heads/").or_else(|| r.strip_prefix("refs/remotes/")))
-        .map(String::from)
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,20 +252,6 @@ mod tests {
         reg.set_written_with("alpha", None).unwrap();
         assert!(!std::fs::read_to_string(&file).unwrap().contains("written_with"));
         assert!(reg.set_written_with("nope", None).is_err());
-    }
-
-    #[test]
-    fn lists_branches_with_slashes() {
-        let tmp = tempfile::tempdir().unwrap();
-        let a = repo(tmp.path(), "alpha");
-        let git = |args: &[&str]| {
-            let ok = Command::new("git").arg("-C").arg(&a).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).status().unwrap();
-            assert!(ok.success());
-        };
-        git(&["checkout", "-q", "-b", "main"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "init"]);
-        git(&["branch", "feature/x"]);
-        assert_eq!(branches(&a).unwrap(), vec!["feature/x".to_string(), "main".to_string()]);
     }
 
     #[test]

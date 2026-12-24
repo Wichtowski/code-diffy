@@ -34,40 +34,36 @@ export function checkClis(env: NodeJS.ProcessEnv): Promise<Availability[]> {
   return Promise.all(enabledClis(env).map((c) => DRIVERS[c].available()));
 }
 
-/**
- * Who wrote the change (detected, else the project's setting, else the caller's pick) and which CLI
- * reviews it: a forced CLI if given and available, else one whose model family did not write it.
- * `reviewer: null` without an error means no CLI is available and the API path decides.
- */
-export function pickReviewer(i: {
-  env: NodeJS.ProcessEnv;
+type AuthorInput = {
   commits: Commit[];
   branch?: string;
   writtenWith?: string[];
   projectWrittenWith?: string[];
+};
+
+export function authorsOf(i: AuthorInput): Authorship {
+  return resolveAuthorship(detectAuthors(i), i.projectWrittenWith, i.writtenWith);
+}
+
+/** A forced CLI if available, else a different model family. A null result without an error allows API fallback. */
+export function pickReviewer(i: AuthorInput & {
+  env: NodeJS.ProcessEnv;
   reviewer: "auto" | CliName;
   availability: Availability[];
-}): { authorship: Authorship; reviewer: Reviewer | null; error?: string } {
-  const authorship = resolveAuthorship(detectAuthors({ commits: i.commits, branch: i.branch }), i.projectWrittenWith, i.writtenWith);
+}): { authorship: Authorship; reviewer: Reviewer | null; error?: string; warnings: string[] } {
+  const authorship = authorsOf(i);
+  const { catalogue, errors: warnings } = loadCatalogue(i.env);
   const enabled = enabledClis(i.env);
   const available = i.availability.filter((a) => a.installed && a.loggedIn && enabled.includes(a.name)).map((a) => a.name);
   const pick = (clis: CliName[]) =>
-    chooseReviewer({ authors: authorship.families, authorModels: authorship.models, available: clis, preference: parsePreference(i.env), catalogue: loadCatalogue(i.env).catalogue });
+    chooseReviewer({ authors: authorship.families, authorModels: authorship.models, available: clis, preference: parsePreference(i.env), catalogue });
   if (i.reviewer !== "auto") {
     if (!available.includes(i.reviewer)) {
       const a = i.availability.find((x) => x.name === i.reviewer);
       const reason = !enabled.includes(i.reviewer) ? `${DRIVERS[i.reviewer].label} is switched off (set DIFFY_COPILOT=1)` : (a?.reason ?? `${DRIVERS[i.reviewer].label} was not checked`);
-      return { authorship, reviewer: null, error: `${DRIVERS[i.reviewer].label} is not available: ${reason}` };
+      return { authorship, warnings, reviewer: null, error: `${DRIVERS[i.reviewer].label} is not available: ${reason}` };
     }
-    return { authorship, reviewer: pick([i.reviewer]) };
+    return { authorship, warnings, reviewer: pick([i.reviewer]) };
   }
-  return { authorship, reviewer: pick(available) };
-}
-
-/** "reviewed by Codex (openai gpt-6.2-astra) · code by anthropic (detected: 2 markers)" */
-export function reviewedByLine(reviewer: Reviewer, authorship: Authorship): string {
-  const by = `reviewed by ${DRIVERS[reviewer.cli].label} (${reviewer.family} ${reviewer.models.large})`;
-  if (!reviewer.authorsKnown) return `${by} · author unknown`;
-  const why = authorship.source === "detected" ? `detected: ${authorship.evidence.length} marker${authorship.evidence.length === 1 ? "" : "s"}` : authorship.source;
-  return `${by} · code by ${authorship.families.join(" + ")} (${why})${reviewer.sameFamily ? " · same family" : ""}`;
+  return { authorship, warnings, reviewer: pick(available) };
 }

@@ -26,6 +26,8 @@ export interface CliDriver {
   available(exec?: Exec): Promise<Availability>;
   invocation(i: InvocationInput): Promise<Invocation>;
   parseUsage(stdout: string): CliUsage | null;
+  /** Why the session failed, for CLIs that say so on stdout (a usage limit, an unknown model) and not on stderr. */
+  parseError?(stdout: string): string | null;
 }
 
 /** Run a command and capture its output; a missing binary is exit code 127. */

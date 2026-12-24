@@ -2,8 +2,8 @@
 
 use chrono::{DateTime, Utc};
 use gpui::{
-    AnyView, App, AppContext, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful, Styled,
-    Window, div, rgb,
+    AnyView, App, AppContext, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, rgb,
 };
 
 // Palette (dark).
@@ -33,9 +33,52 @@ pub fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, pr
         .child(label.into())
 }
 
-/// A button that does nothing; pair it with a tooltip saying why.
-pub fn disabled_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id).px_3().py_1().rounded_md().whitespace_nowrap().bg(rgb(PANEL)).text_color(rgb(MUTED)).child(label.into())
+/// Both Git views use the same rules, including the explanatory tooltips.
+pub struct ReviewActions {
+    pub reviewing: bool,
+    pub dirty: bool,
+}
+
+impl ReviewActions {
+    pub fn review(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        primary: bool,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        if self.reviewing {
+            disabled_button(id, "Review", "A review is already running")
+        } else {
+            button(id, "Review", primary).on_click(on_click)
+        }
+    }
+
+    pub fn checkout(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Stateful<Div> {
+        if self.dirty {
+            disabled_button(id, "Check out", "Commit or stash changes first")
+        } else if self.reviewing {
+            disabled_button(id, "Check out", "Wait for the review to finish")
+        } else {
+            button(id, "Check out", false).on_click(on_click)
+        }
+    }
+}
+
+fn disabled_button(id: impl Into<gpui::ElementId>, label: &'static str, why: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .whitespace_nowrap()
+        .bg(rgb(PANEL))
+        .text_color(rgb(MUTED))
+        .child(label)
+        .tooltip(text_tooltip(why))
 }
 
 pub struct TextTooltip(SharedString);

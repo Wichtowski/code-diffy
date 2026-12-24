@@ -1,4 +1,4 @@
-import type { CliName } from "../../provider.ts";
+import { CLI_NAMES, type CliName } from "../../provider.ts";
 import type { CliDriver } from "../driver.ts";
 import { claudeCode } from "./claude-code.ts";
 import { codex } from "./codex.ts";
@@ -9,5 +9,5 @@ export const DRIVERS: Record<CliName, CliDriver> = { "claude-code": claudeCode, 
 
 /** The CLIs Diffy may use; Copilot only with DIFFY_COPILOT=1 until its isolation is proven. */
 export function enabledClis(env: NodeJS.ProcessEnv): CliName[] {
-  return (["claude-code", "codex", "copilot", "devin"] as CliName[]).filter((c) => c !== "copilot" || env.DIFFY_COPILOT === "1");
+  return CLI_NAMES.filter((c) => c !== "copilot" || env.DIFFY_COPILOT === "1");
 }

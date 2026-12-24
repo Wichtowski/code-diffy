@@ -1,10 +1,10 @@
-//! The Review tab: base picker, "who wrote this?" prompt, and the run's progress or outcome.
+//! The Review tab: "who wrote this?" prompt, and the run's progress or outcome.
 
 use diffy_local::outcome::Layer;
 use diffy_local::{Project, ReviewOutcome, Severity};
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
-    prelude::FluentBuilder, px, rgb,
+    prelude::FluentBuilder, rgb,
 };
 
 use crate::app::{AUTHOR_CHOICES, DiffyApp, Run};
@@ -12,34 +12,6 @@ use crate::widgets::*;
 
 impl DiffyApp {
     pub(crate) fn render_review(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
-        let picker = self.base_picker.as_ref().map(|bs| {
-            div()
-                .id("base-picker")
-                .flex()
-                .flex_col()
-                .max_h(px(220.))
-                .overflow_y_scroll()
-                .p_1()
-                .rounded_md()
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(SURFACE))
-                .when(bs.is_empty(), |d| d.child(div().p_2().text_color(rgb(MUTED)).child("No branches found.")))
-                .children(bs.iter().enumerate().map(|(ix, b)| {
-                    let branch = b.clone();
-                    div()
-                        .id(("branch", ix))
-                        .px_2()
-                        .py_1()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .text_color(rgb(if *b == project.base { ACCENT } else { TEXT }))
-                        .hover(|s| s.bg(rgb(SURFACE_HOVER)))
-                        .on_click(cx.listener(move |app, _, _, cx| app.set_base(branch.clone(), cx)))
-                        .child(b.clone())
-                }))
-        });
-
         let author_row = self.author_prompt.as_ref().filter(|p| p.project == project.name).map(|p| {
             let remember = p.remember;
             div()
@@ -133,7 +105,6 @@ impl DiffyApp {
             .flex_col()
             .gap_4()
             .overflow_hidden()
-            .children(picker)
             .children(author_row)
             .child(div().id("results").flex_1().overflow_y_scroll().child(body))
             .into_any_element()
@@ -149,7 +120,7 @@ fn render_outcome(o: &ReviewOutcome) -> AnyElement {
         o.cost_label(),
         o.duration_ms / 1000
     );
-    let reviewed_by = o.reviewed_by().map(|l| div().text_sm().text_color(rgb(ACCENT)).child(l));
+    let reviewed_by = o.reviewed_by.clone().map(|l| div().text_sm().text_color(rgb(ACCENT)).child(l));
     let plan = o
         .plan
         .as_ref()

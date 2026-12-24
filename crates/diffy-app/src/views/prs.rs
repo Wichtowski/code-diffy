@@ -96,7 +96,7 @@ impl DiffyApp {
                         .children(review)
                         .child(div().text_sm().text_color(rgb(diffy_color)).whitespace_nowrap().child(diffy)),
                 )
-                .child(div().text_xs().text_color(rgb(MUTED)).whitespace_nowrap().child(format!(
+                .child(div().text_xs().text_color(rgb(MUTED)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!(
                     "{} → {} · {} · {} · +{} −{}",
                     pr.head_ref,
                     pr.base_ref,
@@ -109,6 +109,7 @@ impl DiffyApp {
         let list = div()
             .id("prs")
             .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap_1()
@@ -135,26 +136,11 @@ impl DiffyApp {
         let dirty = self.snapshots.get(&project.name).and_then(|s| s.local.as_ref()).and_then(|l| l.as_ref().ok()).is_some_and(|l| l.dirty);
         let url = pr.url.clone();
         let open = button("pr-open", "Open on GitHub", false).on_click(move |_, _, cx| cx.open_url(&url));
-        let review = if reviewing {
-            disabled_button("pr-review", "Review").tooltip(text_tooltip("A review is already running")).into_any_element()
-        } else {
-            let p = pr.clone();
-            button("pr-review", "Review", true).on_click(cx.listener(move |app, _, _, cx| app.review_pr(p.clone(), cx))).into_any_element()
-        };
-        let checkout = match (dirty, reviewing) {
-            (true, _) => {
-                disabled_button("pr-checkout", "Check out").tooltip(text_tooltip("Commit or stash changes first")).into_any_element()
-            }
-            (_, true) => {
-                disabled_button("pr-checkout", "Check out").tooltip(text_tooltip("Wait for the review to finish")).into_any_element()
-            }
-            _ => {
-                let n = pr.number;
-                button("pr-checkout", "Check out", false)
-                    .on_click(cx.listener(move |app, _, _, cx| app.checkout_pr(n, cx)))
-                    .into_any_element()
-            }
-        };
+        let actions = ReviewActions { reviewing, dirty };
+        let p = pr.clone();
+        let review = actions.review("pr-review", true, cx.listener(move |app, _, _, cx| app.review_pr(p.clone(), cx)));
+        let n = pr.number;
+        let checkout = actions.checkout("pr-checkout", cx.listener(move |app, _, _, cx| app.checkout_pr(n, cx)));
         let body: AnyElement = match self.pr_details.get(&(project.name.clone(), pr.number)) {
             None => placeholder("Loading…"),
             Some(Err(e)) => placeholder(e.clone()),

@@ -67,7 +67,6 @@ async function loadCatalog(ws: Workspace, configRef: string, config: DiffyConfig
     bundled: await loadBundledSkills(),
     packs,
     repo: await loadRepoSkills(ws, configRef).catch(() => []),
-    locked: config.lockedSkills,
     languages,
   });
   catalog.notes.unshift(...notes);
@@ -94,7 +93,7 @@ export async function reviewWorkspace(i: {
   const started = Date.now();
   const { config, errors: configErrors } = resolveConfig(i.orgConfig, await i.ws.readTextAtRef(i.configRef, ".diffy.yml"));
 
-  if ((await i.store.monthlyCostUsd(i.projectId, monthOf(new Date()))) >= config.budgetUsdPerMonth) {
+  if ((await i.store.monthlyUsage(i.projectId, monthOf(new Date()))).costUsd >= config.budgetUsdPerMonth) {
     return { outcome: emptyOutcome("skipped", "Monthly budget reached", { configErrors }), diffFiles: [] };
   }
 

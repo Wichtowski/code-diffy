@@ -29,8 +29,6 @@ export type DiffyConfig = {
   prices: PriceTable;
   /** Org-only: pinned skill packs (e.g. superpowers, ecc). */
   skillPacks: SkillPack[];
-  /** Org-only: org skills a repo skill may not extend. */
-  lockedSkills: string[];
 };
 
 export const DEFAULT_IGNORE = [
@@ -106,9 +104,9 @@ function cliModels(r: Reviewer): Record<ModelRole, RoleModel> {
 export function defaultConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): DiffyConfig {
   const provider: "openai" | "anthropic" = env.DIFFY_PROVIDER === "anthropic" ? "anthropic" : "openai";
   const d = TIER_DEFAULTS[provider];
-  const small = env.DIFFY_MODEL_SMALL || env.DIFFY_OPENAI_SMALL_MODEL || d.small;
+  const small = env.DIFFY_MODEL_SMALL || d.small;
   const medium = env.DIFFY_MODEL_MEDIUM || d.medium;
-  const large = env.DIFFY_MODEL_LARGE || env.DIFFY_OPENAI_LARGE_MODEL || d.large;
+  const large = env.DIFFY_MODEL_LARGE || d.large;
   return {
     ignore: [...DEFAULT_IGNORE],
     testPaths: [...DEFAULT_TEST_PATHS],
@@ -137,7 +135,6 @@ export function defaultConfig(env: NodeJS.ProcessEnv, reviewer?: Reviewer): Diff
       { name: "ecc", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "skills" },
       { name: "ecc-agents", url: "https://github.com/affaan-m/ecc", commit: "3f14a103a8694e51c1df9a806217a6d0b5f7a6f7", path: "agents", format: "agents" },
     ],
-    lockedSkills: [],
   };
 }
 
@@ -206,7 +203,7 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     return { config: org, errors: [`.diffy.yml is not valid YAML: ${(e as Error).message}`] };
   }
   if (raw === null || raw === undefined) return { config: org, errors: [] };
-  const orgOnly = ["prices", "skillPacks", "lockedSkills"].filter((k) => typeof raw === "object" && raw !== null && k in raw);
+  const orgOnly = ["prices", "skillPacks"].filter((k) => typeof raw === "object" && raw !== null && k in raw);
   if (orgOnly.length) {
     return { config: org, errors: [`.diffy.yml cannot set ${orgOnly.join(", ")}; they are set by the org`] };
   }
@@ -256,7 +253,6 @@ export function resolveConfig(org: DiffyConfig, repoYaml: string | null): { conf
     budgetUsdPerMonth: minOf(org.budgetUsdPerMonth, repo.budgetUsdPerMonth),
     prices: org.prices,
     skillPacks: org.skillPacks,
-    lockedSkills: org.lockedSkills,
   };
   return { config, errors };
 }

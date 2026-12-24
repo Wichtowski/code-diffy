@@ -39,7 +39,7 @@ for (const e of expected) {
     try {
       const outcome = await runLocal({ repo, base: "main", head: `eval/${e.id}`, workdir: diffyPaths(process.env).workdir, reviewer, writtenWith });
       const score = scorePr(e, outcome);
-      const costUsd = sumUsage(outcome.usage).totalCostUsd;
+      const costUsd = sumUsage(outcome.usage).costUsd;
       rows.push({ id: e.id, run, score, costUsd, usage: outcome.usage, status: outcome.status, reviewer: reviewerOf(outcome), mode: outcome.plan?.mode });
       console.log(`${score.pass ? "PASS" : "FAIL"} ${score.caught}/${e.expected.length} caught, ${score.falsePositives.length} FP, ${reviewerOf(outcome)}, ${formatCost(outcome.usage)}`);
     } catch (err) {

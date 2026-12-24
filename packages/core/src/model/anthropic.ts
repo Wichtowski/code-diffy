@@ -4,13 +4,13 @@ import { z } from "zod";
 import { estimateCostUsd, type PriceTable, type Usage } from "../usage.ts";
 import {
   ModelError,
-  runToolSafely,
   type AgentRequest,
   type AgentResult,
   type ModelProvider,
   type PromptBlock,
   type StructuredRequest,
 } from "./provider.ts";
+import { runToolBatch, structuredResult } from "./responses.ts";
 
 const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 /** Models that accept server-side refusal fallbacks (`fallbacks: "default"`). */
@@ -59,9 +59,7 @@ export function createAnthropicProvider(opts: { client?: Anthropic; prices: Pric
       const usage = toUsage(req.role, req.model.model, r.usage);
       if (r.stop_reason === "refusal") throw new ModelError(`${req.role}: refused`, { usage });
       if (r.parsed_output === null || r.parsed_output === undefined) throw new ModelError(`${req.role}: no parsable output (${r.stop_reason})`, { usage });
-      const parsed = req.schema.safeParse(r.parsed_output);
-      if (!parsed.success) throw new ModelError(`${req.role}: output does not match schema`, { usage });
-      return { output: parsed.data, usage };
+      return structuredResult(req, r.parsed_output, usage);
     },
 
     async runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
@@ -95,31 +93,11 @@ export function createAnthropicProvider(opts: { client?: Anthropic; prices: Pric
             messages.push({ role: "user", content: `Call ${req.submit.name} now.` });
             continue;
           }
-          // Ordinary tool calls first, so a submit in the same turn sees their effects.
-          const results: any[] = await Promise.all(
-            uses
-              .filter((u: any) => u.name !== req.submit.name)
-              .map(async (u: any) => {
-                const out = await runToolSafely(req.tools, u.name, u.input);
-                return { type: "tool_result", tool_use_id: u.id, content: out, ...(out.startsWith("ERROR:") ? { is_error: true } : {}) };
-              }),
-          );
-          let submitted: T | null = null;
-          for (const u of uses.filter((x: any) => x.name === req.submit.name)) {
-            const objection = req.beforeSubmit?.() ?? null;
-            if (objection) {
-              results.push({ type: "tool_result", tool_use_id: u.id, content: `ERROR: ${objection}`, is_error: true });
-              continue;
-            }
-            const parsed = req.submit.schema.safeParse(u.input);
-            if (!parsed.success) {
-              results.push({ type: "tool_result", tool_use_id: u.id, content: `ERROR: ${z.prettifyError(parsed.error)}`, is_error: true });
-              continue;
-            }
-            submitted = parsed.data;
-            break;
-          }
-          if (submitted !== null) return { output: submitted, stopReason: "submitted", usage };
+          const { output, replies } = await runToolBatch(req, uses);
+          if (output !== null) return { output, stopReason: "submitted", usage };
+          const results = replies.map(({ id, text }) => ({
+            type: "tool_result", tool_use_id: id, content: text, ...(text.startsWith("ERROR:") ? { is_error: true } : {}),
+          }));
           messages.push({ role: "user", content: results });
         }
         return { output: null, stopReason: "max_turns", usage };

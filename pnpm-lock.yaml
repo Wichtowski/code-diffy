@@ -50,9 +50,6 @@ importers:
       smee-client:
         specifier: ^5.0.0
         version: 5.0.0
-      yaml:
-        specifier: ^2.9.1
-        version: 2.9.1
 
   packages/core:
     dependencies:

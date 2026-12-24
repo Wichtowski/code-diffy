@@ -1,4 +1,15 @@
+import type { Authorship } from "./authorship.ts";
+import { DRIVERS } from "./model/cli/drivers/index.ts";
+import type { Reviewer } from "./model/route.ts";
 import { normalizeSeverity, SEVERITIES, SEVERITY_ICON, SEVERITY_LABEL, type Finding } from "./findings.ts";
+
+export function reviewedByLine(reviewer: Reviewer, authorship?: Authorship): string {
+  const label = DRIVERS[reviewer.cli]?.label ?? reviewer.cli;
+  const by = `reviewed by ${label} (${reviewer.family} ${reviewer.models.large})`;
+  if (!reviewer.authorsKnown || !authorship) return `${by} · author unknown`;
+  const why = authorship.source === "detected" ? `detected: ${authorship.evidence.length} marker${authorship.evidence.length === 1 ? "" : "s"}` : authorship.source;
+  return `${by} · code by ${authorship.families.join(" + ")} (${why})${reviewer.sameFamily ? " · same family" : ""}`;
+}
 
 /** The whole review as one plain markdown text, for pasting into a ticket, chat or doc. */
 export function reviewAsText(r: { projectId?: string; prNumber?: number; headSha?: string; findings: Finding[]; note?: string; runUrl?: string }): string {

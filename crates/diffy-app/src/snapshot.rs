@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use diffy_local::git::{self, Branch};
-use diffy_local::github::{CheckState, GhError, GitHub, PullRequest, detect_account};
+use diffy_local::github::{CheckState, GhError, GitHub, PullRequest};
 
 use crate::app::Run;
 
@@ -106,26 +106,33 @@ pub fn load_local(repo: &Path, base: &str) -> Result<LocalData, String> {
 /// and detection runs once more. The second value is `Some(new)` when the saved account should
 /// change (`Some(None)`: forget it).
 pub fn load_github(gh: &dyn GitHub, saved: Option<&str>, slug: &str) -> (Result<GitHubData, String>, Option<Option<String>>) {
-    if let Err(GhError::NotInstalled) = gh.accounts() {
-        return (Err(GhError::NotInstalled.to_string()), None);
+    // A successful PR list already establishes access. Only an access error warrants trying
+    // another account, so a timeout never discards the saved account or triggers more calls.
+    let try_account = |account: &str| match gh.prs(account, slug) {
+        Ok(prs) => {
+            let save = (saved != Some(account)).then(|| Some(account.to_owned()));
+            Some((Ok(GitHubData { account: account.to_owned(), prs }), save))
+        }
+        Err(GhError::NoAccess) => None,
+        Err(e) => Some((Err(e.to_string()), None)),
+    };
+    if let Some(result) = saved.and_then(try_account) {
+        return result;
     }
-    let no_reader = || format!("No gh account can read {slug}. Run gh auth login with an account that can.");
-    if let Some(account) = saved {
-        match gh.prs(account, slug) {
-            Ok(prs) => return (Ok(GitHubData { account: account.to_string(), prs }), None),
-            Err(GhError::NoAccess) => {}
-            Err(e) => return (Err(e.to_string()), None),
+    let mut accounts = match gh.accounts() {
+        Ok(accounts) => accounts,
+        Err(e) => return (Err(e.to_string()), None),
+    };
+    let owner = slug.split('/').next().unwrap_or("");
+    accounts.sort_by_key(|account| !account.eq_ignore_ascii_case(owner));
+    for account in accounts {
+        if saved != Some(account.as_str())
+            && let Some(result) = try_account(&account)
+        {
+            return result;
         }
     }
-    let Some(account) = detect_account(gh, slug) else {
-        return (Err(no_reader()), saved.map(|_| None));
-    };
-    let save = (saved != Some(account.as_str())).then(|| Some(account.clone()));
-    match gh.prs(&account, slug) {
-        Ok(prs) => (Ok(GitHubData { account, prs }), save),
-        Err(GhError::NoAccess) => (Err(no_reader()), saved.map(|_| None)),
-        Err(e) => (Err(e.to_string()), save),
-    }
+    (Err(format!("No gh account can read {slug}. Run gh auth login with an account that can.")), saved.map(|_| None))
 }
 
 #[cfg(test)]
@@ -216,6 +223,7 @@ mod tests {
     struct FakeGh {
         accounts: Result<Vec<String>, ()>,
         readers: Vec<String>,
+        pr_error: Option<&'static str>,
         pr_calls: Mutex<Vec<String>>,
     }
 
@@ -224,6 +232,7 @@ mod tests {
             Self {
                 accounts: Ok(accounts.iter().map(|a| a.to_string()).collect()),
                 readers: readers.iter().map(|a| a.to_string()).collect(),
+                pr_error: None,
                 pr_calls: Mutex::default(),
             }
         }
@@ -233,12 +242,12 @@ mod tests {
         fn accounts(&self) -> Result<Vec<String>, GhError> {
             self.accounts.clone().map_err(|_| GhError::NotInstalled)
         }
-        fn can_read(&self, account: &str, _: &str) -> bool {
-            self.readers.iter().any(|r| r == account)
-        }
         fn prs(&self, account: &str, _: &str) -> Result<Vec<PullRequest>, GhError> {
             self.pr_calls.lock().unwrap().push(account.to_string());
-            if self.can_read(account, "") { Ok(vec![pr(CheckState::Pass)]) } else { Err(GhError::NoAccess) }
+            if let Some(message) = self.pr_error {
+                return Err(GhError::Other(message.into()));
+            }
+            if self.readers.iter().any(|r| r == account) { Ok(vec![pr(CheckState::Pass)]) } else { Err(GhError::NoAccess) }
         }
         fn pr_detail(&self, _: &str, _: &str, _: u64) -> Result<PrDetail, GhError> {
             Err(GhError::NoAccess)
@@ -250,11 +259,29 @@ mod tests {
 
     #[test]
     fn saved_account_is_used_without_detection() {
-        let gh = FakeGh::new(&["other", "saved"], &["saved", "other"]);
+        let gh = FakeGh { accounts: Err(()), ..FakeGh::new(&[], &["saved"]) };
         let (data, save) = load_github(&gh, Some("saved"), "o/r");
         assert_eq!(data.unwrap().account, "saved");
         assert_eq!(save, None);
         assert_eq!(*gh.pr_calls.lock().unwrap(), ["saved"]);
+    }
+
+    #[test]
+    fn timeout_keeps_saved_account_and_stops_detection() {
+        let gh = FakeGh { pr_error: Some("gh auth token timed out"), ..FakeGh::new(&["other"], &["other"]) };
+        let (data, save) = load_github(&gh, Some("saved"), "o/r");
+        assert_eq!(data.unwrap_err(), "gh auth token timed out");
+        assert_eq!(save, None);
+        assert_eq!(*gh.pr_calls.lock().unwrap(), ["saved"]);
+    }
+
+    #[test]
+    fn prefers_owner_ignoring_case_and_only_lists_prs_once() {
+        let gh = FakeGh::new(&["work", "Me"], &["work", "Me"]);
+        let (data, save) = load_github(&gh, None, "me/r");
+        assert_eq!(data.unwrap().account, "Me");
+        assert_eq!(save, Some(Some("Me".into())));
+        assert_eq!(*gh.pr_calls.lock().unwrap(), ["Me"]);
     }
 
     #[test]
@@ -263,6 +290,7 @@ mod tests {
         let (data, save) = load_github(&gh, None, "o/r");
         assert_eq!(data.unwrap().prs.len(), 1);
         assert_eq!(save, Some(Some("me".to_string())));
+        assert_eq!(*gh.pr_calls.lock().unwrap(), ["work", "me"]);
     }
 
     #[test]
@@ -284,7 +312,7 @@ mod tests {
 
     #[test]
     fn missing_gh_says_how_to_install() {
-        let gh = FakeGh { accounts: Err(()), readers: vec![], pr_calls: Mutex::default() };
+        let gh = FakeGh { accounts: Err(()), ..FakeGh::new(&[], &[]) };
         let (data, save) = load_github(&gh, None, "o/r");
         assert!(data.unwrap_err().contains("Install the GitHub CLI"));
         assert_eq!(save, None);

@@ -1,15 +1,13 @@
-//! The Branches tab: local and remote branches with ahead/behind, their open PR, Check out and Review.
+//! The project base picker and the Branches tab share the same local git snapshot.
 
 use chrono::Utc;
 use diffy_local::Project;
 use diffy_local::git::Branch;
 use diffy_local::github::PullRequest;
-use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
-    rgb,
-};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb};
 
 use crate::app::DiffyApp;
+use crate::snapshot::{LocalData, Snapshot};
 use crate::widgets::*;
 
 /// "↑ahead ↓behind" against the base, or "—" when git can't compare them.
@@ -27,23 +25,60 @@ pub fn pr_for_branch<'a>(b: &Branch, prs: &'a [PullRequest]) -> Option<&'a PullR
     prs.iter().find(|p| !p.is_cross_repo && p.head_ref == name)
 }
 
+fn branch_data(snap: Option<&Snapshot>) -> Result<&LocalData, &str> {
+    match snap.and_then(|s| s.local.as_ref()) {
+        None => Err("Loading branches…"),
+        Some(Err(e)) => Err(e),
+        Some(Ok(l)) if l.branches.is_empty() => Err("No branches yet."),
+        Some(Ok(l)) => Ok(l),
+    }
+}
+
 impl DiffyApp {
+    pub(crate) fn render_base_picker(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+        let local = match branch_data(self.snapshots.get(&project.name)) {
+            Ok(l) => l,
+            Err(message) => return placeholder(message.to_owned()),
+        };
+        div()
+            .id("base-picker")
+            .flex()
+            .flex_col()
+            .max_h(px(220.))
+            .overflow_y_scroll()
+            .p_1()
+            .rounded_md()
+            .bg(rgb(PANEL))
+            .border_1()
+            .border_color(rgb(SURFACE))
+            .children(local.branches.iter().enumerate().map(|(ix, b)| {
+                let branch = b.name.clone();
+                div()
+                    .id(("branch", ix))
+                    .px_2()
+                    .py_1()
+                    .rounded_sm()
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .text_color(rgb(if b.name == project.base { ACCENT } else { TEXT }))
+                    .hover(|s| s.bg(rgb(SURFACE_HOVER)))
+                    .on_click(cx.listener(move |app, _, _, cx| app.set_base(branch.clone(), cx)))
+                    .child(b.name.clone())
+            }))
+            .into_any_element()
+    }
+
     pub(crate) fn render_branches(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let snap = self.snapshots.get(&project.name);
-        let local = match snap.and_then(|s| s.local.as_ref()) {
-            None => return placeholder("Loading branches…"),
-            Some(Err(e)) => return placeholder(e.clone()),
-            Some(Ok(l)) => l,
+        let local = match branch_data(snap) {
+            Ok(l) => l,
+            Err(message) => return placeholder(message.to_owned()),
         };
-        let prs = snap.map(|s| s.prs()).unwrap_or_default();
-        let reviewing = self.is_reviewing(&project.name);
-        let blocked = if local.dirty {
-            Some("Commit or stash changes first")
-        } else if reviewing {
-            Some("Wait for the review to finish")
-        } else {
-            None
-        };
+        let prs = snap.map(Snapshot::prs).unwrap_or_default();
+        let actions = ReviewActions { reviewing: self.is_reviewing(&project.name), dirty: local.dirty };
         let now = Utc::now();
         let rows = local.branches.iter().enumerate().map(|(ix, b)| {
             let pr = pr_for_branch(b, prs).map(|pr| {
@@ -54,23 +89,12 @@ impl DiffyApp {
                     .child(badge(format!("#{}", pr.number), rgb(ACCENT).into()))
                     .on_click(move |_, _, cx| cx.open_url(&url))
             });
-            let checkout = (!b.is_current).then(|| match blocked {
-                Some(why) => disabled_button(("checkout", ix), "Check out").tooltip(text_tooltip(why)).into_any_element(),
-                None => {
-                    let branch = b.clone();
-                    button(("checkout", ix), "Check out", false)
-                        .on_click(cx.listener(move |app, _, _, cx| app.checkout_branch(branch.clone(), cx)))
-                        .into_any_element()
-                }
+            let checkout = (!b.is_current).then(|| {
+                let branch = b.clone();
+                actions.checkout(("checkout", ix), cx.listener(move |app, _, _, cx| app.checkout_branch(branch.clone(), cx)))
             });
-            let review = if reviewing {
-                disabled_button(("review-branch", ix), "Review").tooltip(text_tooltip("A review is already running")).into_any_element()
-            } else {
-                let rev = b.refname.clone();
-                button(("review-branch", ix), "Review", false)
-                    .on_click(cx.listener(move |app, _, _, cx| app.review_rev(rev.clone(), cx)))
-                    .into_any_element()
-            };
+            let rev = b.refname.clone();
+            let review = actions.review(("review-branch", ix), false, cx.listener(move |app, _, _, cx| app.review_rev(rev.clone(), cx)));
             div()
                 .id(("branch-row", ix))
                 .flex()
@@ -93,16 +117,7 @@ impl DiffyApp {
                 .children(checkout)
                 .child(review)
         });
-        div()
-            .id("branches")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .overflow_y_scroll()
-            .when(local.branches.is_empty(), |d| d.child(placeholder("No branches yet.")))
-            .children(rows)
-            .into_any_element()
+        div().id("branches").flex_1().flex().flex_col().gap_1().overflow_y_scroll().children(rows).into_any_element()
     }
 }
 
@@ -141,6 +156,19 @@ mod tests {
             checks: CheckState::Pass,
             is_cross_repo: false,
         }
+    }
+
+    #[test]
+    fn picker_and_branches_share_local_data_without_waiting_for_github() {
+        let mut snapshot = Snapshot { in_flight: true, ..Default::default() };
+        assert_eq!(branch_data(Some(&snapshot)).unwrap_err(), "Loading branches…");
+        snapshot.local = Some(Err("git failed".into()));
+        assert_eq!(branch_data(Some(&snapshot)).unwrap_err(), "git failed");
+        snapshot.local = Some(Ok(LocalData { branches: vec![], dirty: false, slug: Some("o/r".into()) }));
+        assert_eq!(branch_data(Some(&snapshot)).unwrap_err(), "No branches yet.");
+        let branches = vec![branch("main", false), branch("origin/topic", true)];
+        snapshot.local = Some(Ok(LocalData { branches: branches.clone(), dirty: false, slug: Some("o/r".into()) }));
+        assert_eq!(branch_data(Some(&snapshot)).unwrap().branches, branches);
     }
 
     #[test]

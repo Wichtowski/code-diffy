@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS usage (
   cached_input_tokens INTEGER NOT NULL,
   output_tokens INTEGER NOT NULL,
   cost_usd REAL NOT NULL,
+  billing TEXT NOT NULL DEFAULT 'api',
   at TEXT NOT NULL
 );
 

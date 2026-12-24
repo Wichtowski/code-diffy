@@ -57,4 +57,15 @@ export const codex: CliDriver = {
     }
     return found ? total : null;
   },
+  parseError(stdout) {
+    for (const line of stdout.split("\n").reverse()) {
+      if (!line.includes('"turn.failed"')) continue;
+      try {
+        return JSON.parse(line).error?.message ?? null;
+      } catch {
+        /* not an event line */
+      }
+    }
+    return null;
+  },
 };

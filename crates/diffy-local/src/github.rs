@@ -6,11 +6,15 @@
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use smol::process::Command;
+
+use crate::process::timed_output;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -92,23 +96,11 @@ impl std::error::Error for GhError {}
 
 pub trait GitHub: Send + Sync {
     fn accounts(&self) -> Result<Vec<String>, GhError>;
-    fn can_read(&self, account: &str, slug: &str) -> bool;
     fn prs(&self, account: &str, slug: &str) -> Result<Vec<PullRequest>, GhError>;
     fn pr_detail(&self, account: &str, slug: &str, number: u64) -> Result<PrDetail, GhError>;
     /// `gh pr checkout` of PR `number` in `slug` into the clone at `repo`, with git hooks off (the
     /// PR's code may define them). Refused when the working tree has uncommitted changes.
     fn checkout_pr(&self, account: &str, slug: &str, repo: &Path, number: u64) -> Result<(), GhError>;
-}
-
-/// The first account that can read `slug`, trying the one named like the slug's owner first.
-pub fn detect_account(gh: &dyn GitHub, slug: &str) -> Option<String> {
-    let mut accounts = gh.accounts().ok()?;
-    let owner = slug.split('/').next().unwrap_or("");
-    if let Some(i) = accounts.iter().position(|a| a.eq_ignore_ascii_case(owner)) {
-        let a = accounts.remove(i);
-        accounts.insert(0, a);
-    }
-    accounts.into_iter().find(|a| gh.can_read(a, slug))
 }
 
 /// Any failing check wins, then any pending one; otherwise (including no checks) pass.
@@ -270,12 +262,7 @@ impl GhCli {
     }
 
     fn spawn(&self, args: &[&str], token: Option<&str>, dir: Option<&Path>) -> Result<Output, GhError> {
-        self.spawn_with(args, token, dir, &[])
-    }
-
-    fn spawn_with(&self, args: &[&str], token: Option<&str>, dir: Option<&Path>, env: &[(&str, &str)]) -> Result<Output, GhError> {
         let mut cmd = Command::new(&self.program);
-        cmd.envs(env.iter().copied());
         cmd.args(args)
             .env("GH_PROMPT_DISABLED", "1")
             .env("GH_NO_UPDATE_NOTIFIER", "1")
@@ -285,10 +272,23 @@ impl GhCli {
         if let Some(t) = token {
             cmd.env("GH_TOKEN", t);
         }
-        if let Some(d) = dir {
-            cmd.current_dir(d);
-        }
-        cmd.output().map_err(|e| if e.kind() == ErrorKind::NotFound { GhError::NotInstalled } else { GhError::Other(e.to_string()) })
+        let timeout = if let Some(repo) = dir {
+            // Checkout can fetch a large branch.
+            cmd.current_dir(repo).envs(crate::git::NO_REPO_COMMANDS);
+            Duration::from_secs(120)
+        } else if args.first() == Some(&"auth") {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(30)
+        };
+        timed_output(&mut cmd, timeout).map_err(|e| match e.kind() {
+            ErrorKind::NotFound => GhError::NotInstalled,
+            ErrorKind::TimedOut => {
+                let operation = args.get(..2).unwrap_or(args).join(" ");
+                GhError::Other(format!("gh {operation} timed out after {}s", timeout.as_secs()))
+            }
+            _ => GhError::Other(e.to_string()),
+        })
     }
 
     fn token(&self, account: &str) -> Result<String, GhError> {
@@ -300,9 +300,9 @@ impl GhCli {
         Ok(token)
     }
 
-    /// Run `gh` as `account` and return stdout, mapping failures to [`GhError`].
-    fn run(&self, account: &str, args: &[&str]) -> Result<String, GhError> {
-        let out = self.spawn(args, Some(&self.token(account)?), None)?;
+    /// Run `gh` and return stdout, mapping failures to [`GhError`].
+    fn run(&self, token: &str, args: &[&str]) -> Result<String, GhError> {
+        let out = self.spawn(args, Some(token), None)?;
         if !out.status.success() {
             return Err(classify(String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -316,26 +316,20 @@ impl GitHub for GhCli {
         parse_accounts(&String::from_utf8_lossy(&out.stdout))
     }
 
-    fn can_read(&self, account: &str, slug: &str) -> bool {
-        self.run(account, &["api", &format!("repos/{slug}"), "--silent"]).is_ok()
-    }
-
     fn prs(&self, account: &str, slug: &str) -> Result<Vec<PullRequest>, GhError> {
         let fields = "number,title,author,headRefName,baseRefName,headRefOid,isDraft,reviewDecision,additions,deletions,updatedAt,url,statusCheckRollup,isCrossRepository";
-        parse_prs(
-            &self.run(account, &["pr", "list", &format!("--repo={slug}"), "--state=open", "--limit=50", &format!("--json={fields}")])?,
-        )
+        parse_prs(&self.run(
+            &self.token(account)?,
+            &["pr", "list", &format!("--repo={slug}"), "--state=open", "--limit=50", &format!("--json={fields}")],
+        )?)
     }
 
     fn pr_detail(&self, account: &str, slug: &str, number: u64) -> Result<PrDetail, GhError> {
         let n = number.to_string();
         let repo = format!("--repo={slug}");
-        let view = self.run(account, &["pr", "view", &n, &repo, "--json=body,commits"])?;
-        let out = self.spawn(
-            &["pr", "checks", &n, &repo, "--json=name,workflow,bucket,startedAt,completedAt,link"],
-            Some(&self.token(account)?),
-            None,
-        )?;
+        let token = self.token(account)?;
+        let view = self.run(&token, &["pr", "view", &n, &repo, "--json=body,commits"])?;
+        let out = self.spawn(&["pr", "checks", &n, &repo, "--json=name,workflow,bucket,startedAt,completedAt,link"], Some(&token), None)?;
         let checks =
             checks_result(out.status.code().unwrap_or(-1), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))?;
         parse_pr_detail(&view, &checks)
@@ -347,12 +341,8 @@ impl GitHub for GhCli {
             Ok(true) => return Err(GhError::Other(format!("{} has uncommitted changes: commit or stash them first", repo.display()))),
             Err(e) => return Err(GhError::Other(e.to_string())),
         }
-        let out = self.spawn_with(
-            &["pr", "checkout", &number.to_string(), &format!("--repo={slug}")],
-            Some(&self.token(account)?),
-            Some(repo),
-            &crate::git::NO_REPO_COMMANDS,
-        )?;
+        let out =
+            self.spawn(&["pr", "checkout", &number.to_string(), &format!("--repo={slug}")], Some(&self.token(account)?), Some(repo))?;
         if !out.status.success() {
             return Err(classify(String::from_utf8_lossy(&out.stderr).trim()));
         }
@@ -491,68 +481,11 @@ mod tests {
         assert!(!env.lines().any(|l| l.starts_with("GH_REPO=") || l.starts_with("GH_HOST=")));
     }
 
-    struct FakeGh {
-        accounts: Vec<String>,
-        readable: Vec<(String, String)>,
-    }
-
-    impl FakeGh {
-        fn new(accounts: &[&str], readable: &[(&str, &str)]) -> Self {
-            Self {
-                accounts: accounts.iter().map(|a| a.to_string()).collect(),
-                readable: readable.iter().map(|(a, s)| (a.to_string(), s.to_string())).collect(),
-            }
-        }
-    }
-
-    impl GitHub for FakeGh {
-        fn accounts(&self) -> Result<Vec<String>, GhError> {
-            if self.accounts.is_empty() { Err(GhError::NotInstalled) } else { Ok(self.accounts.clone()) }
-        }
-        fn can_read(&self, account: &str, slug: &str) -> bool {
-            self.readable.iter().any(|(a, s)| a == account && s == slug)
-        }
-        fn prs(&self, _: &str, _: &str) -> Result<Vec<PullRequest>, GhError> {
-            Ok(Vec::new())
-        }
-        fn pr_detail(&self, _: &str, _: &str, _: u64) -> Result<PrDetail, GhError> {
-            Err(GhError::NoAccess)
-        }
-        fn checkout_pr(&self, _: &str, _: &str, _: &Path, _: u64) -> Result<(), GhError> {
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn owner_account_tried_first() {
-        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "Wichtowski/r"), ("Wichtowski", "Wichtowski/r")]);
-        assert_eq!(detect_account(&gh, "Wichtowski/r").as_deref(), Some("Wichtowski"));
-    }
-
-    #[test]
-    fn owner_match_ignores_case() {
-        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "wichtowski/r"), ("Wichtowski", "wichtowski/r")]);
-        assert_eq!(detect_account(&gh, "wichtowski/r").as_deref(), Some("Wichtowski"));
-    }
-
-    #[test]
-    fn falls_back_to_any_reader() {
-        let gh = FakeGh::new(&["work", "Wichtowski"], &[("work", "acme/r")]);
-        assert_eq!(detect_account(&gh, "acme/r").as_deref(), Some("work"));
-    }
-
-    #[test]
-    fn none_when_nobody_can_read() {
-        assert_eq!(detect_account(&FakeGh::new(&["work"], &[]), "acme/r"), None);
-        assert_eq!(detect_account(&FakeGh::new(&[], &[]), "acme/r"), None);
-    }
-
     #[test]
     #[ignore = "needs network and a gh login"]
     fn gh_smoke() {
         let gh = GhCli::default();
         let account = gh.accounts().unwrap().remove(0);
-        assert!(gh.can_read(&account, "cli/cli"));
         assert!(!gh.prs(&account, "cli/cli").unwrap().is_empty());
     }
 }

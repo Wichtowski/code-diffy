@@ -14,7 +14,6 @@
     "@diffy/vcs-github": "workspace:*",
     "@octokit/webhooks": "^14.2.0",
     "octokit": "^5.0.5",
-    "smee-client": "^5.0.0",
-    "yaml": "^2.9.1"
+    "smee-client": "^5.0.0"
   }
 }

@@ -38,7 +38,7 @@ const SIMILARITY_THRESHOLD = 0.5;
 
 export const BUNDLED_SKILLS_DIR = fileURLToPath(new URL("../../../skills/", import.meta.url));
 
-export function parseSkillMd(text: string, _source: string): { name: string; description: string; body: string } | null {
+export function parseSkillMd(text: string): { name: string; description: string; body: string } | null {
   const m = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
   if (!m) return null;
   let front: unknown;
@@ -64,35 +64,49 @@ async function walk(dir: string, out: string[] = []): Promise<string[]> {
 
 const isTextName = (p: string) => /\.(md|txt|ya?ml|json|ts|js|sh|py)$/i.test(p);
 
-/** Every `**\/SKILL.md` under `root`, with the text files in the same directory tree (excluding nested skills). */
+type ReadText = (path: string, maxBytes?: number) => Promise<string | null>;
+
+/** Every skill among `paths` (posix, relative), with the text files of its directory tree; a nested skill keeps its own files. */
+async function collectSkills(paths: string[], read: ReadText): Promise<RawSkill[]> {
+  const dirs = paths.filter((p) => p === "SKILL.md" || p.endsWith("/SKILL.md")).map((p) => p.slice(0, -"SKILL.md".length));
+  const owned = new Map<string, string[]>(dirs.map((d) => [d, []]));
+  for (const p of paths) {
+    if (!isTextName(p)) continue;
+    const owner = dirs.filter((d) => p.startsWith(d)).sort((a, b) => b.length - a.length)[0];
+    if (owner !== undefined && p !== `${owner}SKILL.md`) owned.get(owner)!.push(p);
+  }
+  const skills: RawSkill[] = [];
+  for (const dir of dirs) {
+    const text = await read(`${dir}SKILL.md`);
+    const parsed = text ? parseSkillMd(text) : null;
+    if (!parsed) continue;
+    const files: Record<string, string> = {};
+    for (const p of owned.get(dir)!) {
+      if (Object.keys(files).length >= MAX_SKILL_FILES) break;
+      const content = await read(p, MAX_SKILL_FILE_BYTES);
+      if (content !== null) files[p.slice(dir.length)] = content;
+    }
+    skills.push({ ...parsed, files, source: dir.slice(0, -1) || "." });
+  }
+  return skills;
+}
+
+/** The skills under `root`: `SKILL.md` directories, or (format "agents") one skill per `.md` file. */
 export async function loadSkillDir(root: string, format: "skills" | "agents" = "skills"): Promise<RawSkill[]> {
   if (!existsSync(root)) return [];
-  const all = await walk(root);
+  const paths = (await walk(root)).map((p) => relative(root, p).split(sep).join("/"));
   if (format === "agents") {
     const out: RawSkill[] = [];
-    for (const p of all.filter((x) => x.endsWith(".md")).sort()) {
-      const parsed = parseSkillMd(await readFile(p, "utf8"), p);
-      if (parsed) out.push({ ...parsed, files: {}, source: relative(root, p).split(sep).join("/") });
+    for (const p of paths.filter((x) => x.endsWith(".md")).sort()) {
+      const parsed = parseSkillMd(await readFile(join(root, p), "utf8"));
+      if (parsed) out.push({ ...parsed, files: {}, source: p });
     }
     return out;
   }
-  const skillDirs = all.filter((p) => p.endsWith(`${sep}SKILL.md`) || p === join(root, "SKILL.md")).map((p) => dirname(p));
-  const skills: RawSkill[] = [];
-  for (const dir of skillDirs) {
-    const parsed = parseSkillMd(await readFile(join(dir, "SKILL.md"), "utf8"), dir);
-    if (!parsed) continue;
-    const files: Record<string, string> = {};
-    for (const p of all) {
-      if (Object.keys(files).length >= MAX_SKILL_FILES) break;
-      if (!p.startsWith(dir + sep) || p === join(dir, "SKILL.md") || !isTextName(p)) continue;
-      const owner = skillDirs.filter((d) => p.startsWith(d + sep)).sort((a, b) => b.length - a.length)[0];
-      if (owner !== dir) continue;
-      if ((await stat(p)).size > MAX_SKILL_FILE_BYTES) continue;
-      files[relative(dir, p).split(sep).join("/")] = await readFile(p, "utf8");
-    }
-    skills.push({ ...parsed, files, source: relative(root, dir).split(sep).join("/") || "." });
-  }
-  return skills;
+  return collectSkills(paths, async (p, maxBytes = Infinity) => {
+    const file = join(root, p);
+    return (await stat(file)).size > maxBytes ? null : readFile(file, "utf8");
+  });
 }
 
 export async function loadBundledSkills(): Promise<RawSkill[]> {
@@ -135,24 +149,11 @@ export async function loadPackSkills(pack: SkillPack, cacheDir: string): Promise
 /** Repo skills from `ref` (the default branch), never from the PR checkout. */
 export async function loadRepoSkills(ws: Workspace, ref: string): Promise<RawSkill[]> {
   const paths = (await ws.lsFiles(ref)).filter((p) => REPO_SKILL_ROOTS.some((r) => p.startsWith(r)));
-  const skillDirs = paths.filter((p) => p.endsWith("/SKILL.md")).map((p) => p.slice(0, -"/SKILL.md".length));
-  const out: RawSkill[] = [];
-  for (const dir of skillDirs) {
-    const text = await ws.readTextAtRef(ref, `${dir}/SKILL.md`);
-    const parsed = text ? parseSkillMd(text, dir) : null;
-    if (!parsed) continue;
-    const files: Record<string, string> = {};
-    for (const p of paths) {
-      if (Object.keys(files).length >= MAX_SKILL_FILES) break;
-      if (!p.startsWith(dir + "/") || p.endsWith("/SKILL.md") || !isTextName(p)) continue;
-      const owner = skillDirs.filter((d) => p.startsWith(d + "/")).sort((a, b) => b.length - a.length)[0];
-      if (owner !== dir) continue;
-      const content = await ws.readTextAtRef(ref, p);
-      if (content !== null && Buffer.byteLength(content) <= MAX_SKILL_FILE_BYTES) files[p.slice(dir.length + 1)] = content;
-    }
-    out.push({ ...parsed, files, source: `repo:${dir}` });
-  }
-  return out;
+  const skills = await collectSkills(paths, async (p, maxBytes = Infinity) => {
+    const text = await ws.readTextAtRef(ref, p);
+    return text !== null && Buffer.byteLength(text) > maxBytes ? null : text;
+  });
+  return skills.map((s) => ({ ...s, source: `repo:${s.source}` }));
 }
 
 const RELEVANT = /review|security|vulnerab|test|quality|pattern|convention|lint|performance|accessib|api.design|database|error.handling/i;
@@ -210,6 +211,21 @@ function words(s: string): Set<string> {
   );
 }
 
+/** Only mandate a specialist when its subject is explicit. Agents can still load any catalog skill. */
+export function bestSkills(catalog: SkillCatalog, text: string, n: number, languages: string[] = []): string[] {
+  const terms = words(text);
+  for (const language of languages) terms.add(language);
+  const matches = new Map<string, string>();
+  for (const { name } of catalog.skills) {
+    const subject = name.toLowerCase().replace(/-(reviewer|review|patterns)$/, "");
+    if (!subject.split("-").every((word) => terms.has(word))) continue;
+    // Prefer a reviewer to a patterns guide on the same topic.
+    if (!matches.has(subject) || name.endsWith("-reviewer")) matches.set(subject, name);
+  }
+  if (!matches.size && catalog.skills.some((s) => s.name === "code-reviewer")) matches.set("code", "code-reviewer");
+  return [...matches.values()].slice(0, n);
+}
+
 export function similarity(a: string, b: string): number {
   const A = words(a);
   const B = words(b);
@@ -222,7 +238,7 @@ export function similarity(a: string, b: string): number {
 const normalize = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Org baseline (bundled + packs) plus repo conventions, per spec §8. */
-export function buildCatalog(i: { bundled: RawSkill[]; packs: RawSkill[]; repo: RawSkill[]; locked: string[]; languages: string[] }): SkillCatalog {
+export function buildCatalog(i: { bundled: RawSkill[]; packs: RawSkill[]; repo: RawSkill[]; languages: string[] }): SkillCatalog {
   const notes: string[] = [];
   const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name);
   const relevant = (s: RawSkill) => isReviewRelevant(s, i.languages);
@@ -254,9 +270,7 @@ export function buildCatalog(i: { bundled: RawSkill[]; packs: RawSkill[]; repo: 
       }
       match = best?.s;
     }
-    if (match && i.locked.includes(match.name)) {
-      notes.push(`${r.name}: dropped, ${match.name} is locked`);
-    } else if (match && !match.repoAddendum) {
+    if (match && !match.repoAddendum) {
       match.repoAddendum = { source: r.source, body: r.body, files: r.files };
       notes.push(`${r.name}: merged into ${match.name} as repo conventions`);
     } else {

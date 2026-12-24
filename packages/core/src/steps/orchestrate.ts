@@ -3,7 +3,7 @@ import type { DiffyConfig, ModelRole } from "../config.ts";
 import { FindingsSubmissionSchema, SEVERITY_GUIDE, type FindingsSubmission } from "../findings.ts";
 import { ModelError, providerFor, untrusted, type AgentTool, type Providers, type StopReason } from "../model/provider.ts";
 import { runPool } from "../pool.ts";
-import { catalogPrompt, similarity, skillTools, type SkillCatalog } from "../skills.ts";
+import { bestSkills, catalogPrompt, languagesOf, skillTools, type SkillCatalog } from "../skills.ts";
 import type { Usage } from "../usage.ts";
 import type { ClusterReport, TriageReport } from "./analysis.ts";
 
@@ -22,7 +22,7 @@ export const PlanSchema = z.object({
   rationale: z.string(),
 });
 export type Plan = z.infer<typeof PlanSchema>;
-export type Unit = Plan["units"][number] & { sandbox: false };
+export type Unit = Plan["units"][number];
 
 export type AgentOutcome = { submission: FindingsSubmission | null; stopReason: StopReason; error?: string; usage: Usage[]; skillsLoaded: string[] };
 export type WorkerResult = { unit: Unit } & AgentOutcome;
@@ -82,27 +82,19 @@ function patchesFor(clusters: ClusterReport[]): string {
   return untrusted("patch", text);
 }
 
-/** Best-matching catalog skills for a piece of text (by description similarity). */
-export function bestSkills(catalog: SkillCatalog, text: string, n: number): string[] {
-  return catalog.skills
-    .map((s) => ({ name: s.name, score: similarity(text, `${s.name.replace(/-/g, " ")} ${s.description}`) }))
-    .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
-    .slice(0, n)
-    .map((x) => x.name);
-}
-
 function validSkills(catalog: SkillCatalog, names: string[], fallbackText: string): string[] {
-  const known = names.filter((n) => catalog.skills.some((s) => s.name === n));
+  const known = [...new Set(names)].filter((n) => catalog.skills.some((s) => s.name === n));
   return known.length ? known.slice(0, 3) : bestSkills(catalog, fallbackText, 1);
 }
 
 export async function planReview(i: Omit<Common, "tools">): Promise<{ plan: Plan; usage: Usage | null }> {
   const lines = i.report.clusters.reduce((n, c) => n + c.cluster.files.reduce((m, f) => m + f.addedLines + f.deletedLines, 0), 0);
   const allLow = i.report.clusters.every((c) => c.severity === "low");
-  const overview = `PR: ${i.pr.title}\n${i.report.clusters.map((c) => c.analysis?.summary ?? "").join(" ")}`;
+  const overview = i.report.clusters.map((c) => c.analysis?.summary ?? "").join(" ");
   if (lines <= SMALL_CHANGE_LINES && allLow) {
-    return { plan: { mode: "single", units: [], singleSkills: bestSkills(i.catalog, overview, 2), rationale: "small low-risk change" }, usage: null };
+    const languages = languagesOf(i.report.clusters.flatMap((c) => c.cluster.files.map((f) => f.path)));
+    const singleSkills = bestSkills(i.catalog, overview, 2, languages);
+    return { plan: { mode: "single", units: [], singleSkills, rationale: "small low-risk change" }, usage: null };
   }
 
   const model = i.config.models.orchestrator;
@@ -247,7 +239,7 @@ export async function reviewWithOrchestrator(i: Common): Promise<OrchestratedRev
     return { submission: single.submission, stopReason: single.stopReason, note: single.error, plan, unitResults: [], skillsUsed: [...skillsUsed], usage };
   }
 
-  const { results } = await runWorkers(i, plan.units as Unit[]);
+  const { results } = await runWorkers(i, plan.units);
   results.forEach(track);
   const unitResults = results.map((r) => ({ id: r.unit.id, tier: r.unit.tier, question: r.unit.question, skills: r.unit.skills, ok: !!r.submission, ...(r.error ? { error: r.error } : {}) }));
   const good = results.filter((r) => r.submission);

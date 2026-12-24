@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use diffy_local::git::{self, Branch};
 use diffy_local::github::{GhCli, GitHub, PrDetail, PullRequest};
-use diffy_local::registry::branches;
 use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled,
@@ -38,8 +37,7 @@ pub(crate) struct DiffyApp {
     pub(crate) detecting: HashSet<String>,
     pub(crate) snapshots: HashMap<String, Snapshot>,
     pub(crate) gh: Arc<dyn GitHub>,
-    /// Branches offered while the base picker is open.
-    pub(crate) base_picker: Option<Vec<String>>,
+    base_picker_open: bool,
     /// Commits carry no AI markers: ask who wrote the change before reviewing this project.
     pub(crate) author_prompt: Option<AuthorPrompt>,
     pub(crate) error: Option<String>,
@@ -53,8 +51,8 @@ pub(crate) struct DiffyApp {
 
 pub(crate) struct AuthorPrompt {
     pub(crate) project: String,
-    /// The commit detection ran on; the review is filed under it.
-    pub(crate) head: String,
+    /// Keep the exact base and commit used during detection, even if the user switches branches.
+    request: ReviewRequest,
     pub(crate) remember: bool,
 }
 
@@ -81,7 +79,7 @@ impl DiffyApp {
             detecting: HashSet::new(),
             snapshots: HashMap::new(),
             gh: Arc::new(GhCli::default()),
-            base_picker: None,
+            base_picker_open: false,
             author_prompt: None,
             error,
             tab: None,
@@ -126,7 +124,7 @@ impl DiffyApp {
         // Refresh now: GitHub data is only fetched for the selected project.
         self.snapshots.entry(name.clone()).or_default().fetched_at = None;
         self.selected = Some(name);
-        self.base_picker = None;
+        self.base_picker_open = false;
         self.tab = None;
         self.selected_pr = None;
         cx.notify();
@@ -152,41 +150,69 @@ impl DiffyApp {
             let reviewing = self.is_reviewing(&name);
             let snap = self.snapshots.entry(name.clone()).or_default();
             if snap.is_due(next_interval(snap, reviewing, selected)) {
-                self.refresh(name, selected, cx);
+                self.refresh(name, cx);
             }
         }
         // Keeps "updated Ns ago" current.
         cx.notify();
     }
 
-    fn refresh(&mut self, name: String, with_github: bool, cx: &mut Context<Self>) {
+    fn refresh(&mut self, name: String, cx: &mut Context<Self>) {
         let Some(project) = self.registry.by_name(&name).cloned() else { return };
         self.snapshots.entry(name.clone()).or_default().in_flight = true;
+        let base = project.base.clone();
+        // Make the picker and Branches tab available without waiting for gh.
+        run_in_background(
+            cx,
+            move || load_local(&project.path, &project.base),
+            move |app, local, cx| {
+                let Some(snap) = app.snapshots.get_mut(&name) else { return };
+                snap.in_flight = false;
+                if app.registry.by_name(&name).is_none_or(|p| p.base != base) {
+                    // The picker changed the base while git was computing ahead/behind.
+                    snap.fetched_at = None;
+                    return;
+                }
+                snap.fetched_at = Some(Instant::now());
+                // A changed origin must not expose the old repository's PRs while gh loads the new one.
+                if snap.slug() != local.as_ref().ok().and_then(|l| l.slug.as_deref()) {
+                    snap.github = None;
+                    app.pr_details.retain(|(project, _), _| project != &name);
+                    app.latest_pr_head.retain(|(project, _), _| project != &name);
+                    if app.selected.as_deref() == Some(&name) {
+                        app.selected_pr = None;
+                    }
+                }
+                snap.local = Some(local);
+                if app.selected.as_deref() == Some(&name)
+                    && let Some(slug) = snap.slug().map(str::to_owned)
+                {
+                    snap.in_flight = true;
+                    app.refresh_github(name, project.github_account, slug, cx);
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    fn refresh_github(&mut self, name: String, account: Option<String>, slug: String, cx: &mut Context<Self>) {
         let gh = self.gh.clone();
         run_in_background(
             cx,
-            move || {
-                let local = load_local(&project.path, &project.base);
-                let slug = local.as_ref().ok().and_then(|l| l.slug.clone());
-                let github = slug.filter(|_| with_github).map(|slug| load_github(gh.as_ref(), project.github_account.as_deref(), &slug));
-                (local, github)
-            },
-            move |app, (local, github), cx| {
+            move || load_github(gh.as_ref(), account.as_deref(), &slug),
+            move |app, (data, save), cx| {
                 let Some(snap) = app.snapshots.get_mut(&name) else { return };
                 snap.in_flight = false;
-                snap.fetched_at = Some(Instant::now());
-                snap.local = Some(local);
-                let reload_detail = app.selected.as_deref() == Some(name.as_str()) && github.is_some();
-                if let Some((data, save)) = github {
-                    snap.github = Some(data);
-                    if let Some(account) = save
-                        && app.reload()
-                        && let Err(e) = app.registry.set_github_account(&name, account.as_deref())
-                    {
-                        app.error = Some(format!("{e:#}"));
-                    }
+                snap.github = Some(data);
+                if let Some(account) = save
+                    && app.reload()
+                    && let Err(e) = app.registry.set_github_account(&name, account.as_deref())
+                {
+                    app.error = Some(format!("{e:#}"));
                 }
-                if reload_detail && let Some(n) = app.selected_pr {
+                if app.selected.as_deref() == Some(&name)
+                    && let Some(n) = app.selected_pr
+                {
                     app.load_pr_detail(n, cx);
                 }
                 cx.notify();
@@ -226,73 +252,20 @@ impl DiffyApp {
     /// Fetch the PR's head and base, then review exactly that head against `origin/<base>`.
     pub(crate) fn review_pr(&mut self, pr: PullRequest, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else { return };
-        if self.is_reviewing(&project.name) {
-            return;
-        }
-        let engine = match &self.engine {
-            Ok(e) => e.clone(),
-            Err(e) => {
-                self.error = Some(e.clone());
-                cx.notify();
-                return;
-            }
+        let req = ReviewRequest {
+            base: pr_base(&pr.base_ref),
+            head: pr.head_sha,
+            branch: Some(pr.head_ref),
+            ..ReviewRequest::for_project(&project)
         };
-        let name = project.name.clone();
-        let head = pr.head_sha.clone();
-        let base = pr_base(&pr.base_ref);
-        let key = run_key(&base, &head);
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let progress = log.clone();
-        self.runs.insert((name.clone(), key.clone()), Run::Running { started: Instant::now(), log });
-        self.latest_by_project.insert(name.clone(), key.clone());
-        self.latest_pr_head.insert((name.clone(), pr.number), key.clone());
-        cx.notify();
-        let req = ReviewRequest { base, head, ..ReviewRequest::for_project(&project) };
-        run_in_background(
-            cx,
-            move || {
-                git::fetch_pr_head(&req.repo, pr.number).map_err(|e| format!("{e:#}"))?;
-                git::fetch_branch(&req.repo, &pr.base_ref).map_err(|e| format!("{e:#}"))?;
-                engine
-                    .review(&req, |line| {
-                        let mut l = progress.lock().unwrap();
-                        l.push(line.to_string());
-                        let excess = l.len().saturating_sub(LOG_LINES);
-                        l.drain(..excess);
-                    })
-                    .map_err(|e| format!("{e:#}"))
-            },
-            move |app, r, cx| {
-                let run = match r {
-                    Ok(o) => Run::Done(Box::new(o)),
-                    Err(e) => Run::Failed(e),
-                };
-                app.runs.insert((name, key), run);
-                cx.notify();
-            },
-        );
+        self.launch_review(project.name, req, Some((pr.number, pr.base_ref)), cx);
     }
 
     /// `gh pr checkout` off the UI thread, then refresh.
     pub(crate) fn checkout_pr(&mut self, number: u64, cx: &mut Context<Self>) {
-        let Some(project) = self.selected_project() else { return };
-        if self.is_reviewing(&project.name) {
-            return;
-        }
-        let Some((account, slug)) = self.github_target(&project.name) else { return };
+        let Some((account, slug)) = self.selected.as_ref().and_then(|name| self.github_target(name)) else { return };
         let gh = self.gh.clone();
-        let name = project.name.clone();
-        run_in_background(
-            cx,
-            move || gh.checkout_pr(&account, &slug, &project.path, number).map_err(|e| e.to_string()),
-            move |app, r, cx| {
-                if let Err(e) = r {
-                    app.error = Some(e);
-                }
-                app.snapshots.entry(name).or_default().fetched_at = None;
-                cx.notify();
-            },
-        );
+        self.checkout(move |p| gh.checkout_pr(&account, &slug, &p.path, number).map_err(|e| e.to_string()), cx);
     }
 
     fn add_projects(&mut self, cx: &mut Context<Self>) {
@@ -323,7 +296,7 @@ impl DiffyApp {
                 let mut errors = Vec::new();
                 for path in paths {
                     match app.registry.add(&path, None, None) {
-                        Ok(p) => app.selected = Some(p.name),
+                        Ok(p) => app.select(p.name, cx),
                         Err(e) => errors.push(format!("{e:#}")),
                     }
                 }
@@ -347,33 +320,21 @@ impl DiffyApp {
         self.runs.retain(|(p, _), _| *p != name);
         self.latest_by_project.remove(&name);
         self.snapshots.remove(&name);
-        self.base_picker = None;
+        self.base_picker_open = false;
         self.selected = self.registry.projects().first().map(|p| p.name.clone());
-        cx.notify();
-    }
-
-    fn toggle_base_picker(&mut self, cx: &mut Context<Self>) {
-        self.base_picker = match (&self.base_picker, self.selected_project()) {
-            (None, Some(p)) => match branches(&p.path) {
-                Ok(b) => Some(b),
-                Err(e) => {
-                    self.error = Some(format!("{e:#}"));
-                    None
-                }
-            },
-            _ => None,
-        };
         cx.notify();
     }
 
     pub(crate) fn set_base(&mut self, branch: String, cx: &mut Context<Self>) {
         if let Some(name) = self.selected.clone()
             && self.reload()
-            && let Err(e) = self.registry.set_base(&name, &branch)
         {
-            self.error = Some(format!("{e:#}"));
+            match self.registry.set_base(&name, &branch) {
+                Ok(()) => self.snapshots.entry(name).or_default().fetched_at = None,
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
         }
-        self.base_picker = None;
+        self.base_picker_open = false;
         cx.notify();
     }
 
@@ -382,56 +343,56 @@ impl DiffyApp {
         self.review_rev("HEAD".into(), cx);
     }
 
-    /// Review `rev` (a branch name or "HEAD") against the project's base; progress shows on the Review tab.
-    pub(crate) fn review_rev(&mut self, rev: String, cx: &mut Context<Self>) {
-        let Some(project) = self.selected_project() else { return };
-        if self.is_reviewing(&project.name) {
-            return;
+    fn review_engine(&mut self, project: &str, cx: &mut Context<Self>) -> Option<Engine> {
+        if self.is_reviewing(project) {
+            return None;
         }
-        let engine = match &self.engine {
-            Ok(e) => e.clone(),
+        match &self.engine {
+            Ok(e) => Some(e.clone()),
             Err(e) => {
                 self.error = Some(e.clone());
                 cx.notify();
-                return;
+                None
             }
-        };
+        }
+    }
+
+    /// Review `rev` (a branch name or "HEAD") against the project's base; progress shows on the Review tab.
+    pub(crate) fn review_rev(&mut self, rev: String, cx: &mut Context<Self>) {
+        let Some(project) = self.selected_project() else { return };
+        let Some(engine) = self.review_engine(&project.name, cx) else { return };
         self.author_prompt = None;
         self.detecting.insert(project.name.clone());
         cx.notify();
         self.tab = Some(Tab::Review);
-        let req = ReviewRequest { head: rev, ..ReviewRequest::for_project(&project) };
-        let name = project.name.clone();
+        let mut req = ReviewRequest { head: rev, ..ReviewRequest::for_project(&project) };
+        let name = project.name;
         run_in_background(
             cx,
             move || {
-                let head = git::rev_parse(&req.repo, &req.head).map_err(|e| format!("{e:#}"));
-                (head, engine.detect_authors(&req).map_err(|e| format!("{e:#}")))
+                let authors = engine.detect_authors(&mut req).map_err(|e| format!("{e:#}"))?;
+                Ok((req, authors.source == "unknown"))
             },
-            move |app, (head, detected), cx| {
+            move |app, result, cx| {
                 app.detecting.remove(&name);
-                let head = match head {
-                    Ok(h) => h,
-                    Err(e) => {
-                        app.error = Some(e);
-                        cx.notify();
-                        return;
+                match result {
+                    Ok((request, true)) => {
+                        app.author_prompt = Some(AuthorPrompt { project: name, request, remember: true });
                     }
-                };
-                match detected {
-                    Ok(a) if a.source == "unknown" => {
-                        app.author_prompt = Some(AuthorPrompt { project: name, head, remember: true });
-                        cx.notify();
-                    }
-                    // Detection failing must not block the review: the engine detects again itself.
-                    _ => app.launch_review(name, head, None, cx),
+                    Ok((req, false)) => return app.launch_review(name, req, None, cx),
+                    Err(e) => app.error = Some(e),
                 }
+                cx.notify();
             },
         );
     }
 
     /// Switch the working tree to `b` off the UI thread, then refresh.
     pub(crate) fn checkout_branch(&mut self, b: Branch, cx: &mut Context<Self>) {
+        self.checkout(move |p| git::switch(&p.path, &b).map_err(|e| format!("{e:#}")), cx);
+    }
+
+    fn checkout(&mut self, work: impl FnOnce(&Project) -> Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
         let Some(project) = self.selected_project() else { return };
         if self.is_reviewing(&project.name) {
             return;
@@ -439,7 +400,7 @@ impl DiffyApp {
         let name = project.name.clone();
         run_in_background(
             cx,
-            move || git::switch(&project.path, &b).map_err(|e| format!("{e:#}")),
+            move || work(&project),
             move |app, r, cx| {
                 if let Err(e) = r {
                     app.error = Some(e);
@@ -452,7 +413,7 @@ impl DiffyApp {
 
     /// The user answered "who wrote this change?": remember it if asked, then review.
     pub(crate) fn choose_author(&mut self, family: Option<&str>, cx: &mut Context<Self>) {
-        let Some(prompt) = self.author_prompt.take() else { return };
+        let Some(mut prompt) = self.author_prompt.take() else { return };
         let families = family.map(|f| vec![f.to_string()]);
         if prompt.remember
             && families.is_some()
@@ -461,24 +422,36 @@ impl DiffyApp {
         {
             self.error = Some(format!("{e:#}"));
         }
-        self.launch_review(prompt.project, prompt.head, families, cx);
+        prompt.request.written_with = families;
+        self.launch_review(prompt.project, prompt.request, None, cx);
     }
 
     /// The engine blocks for minutes, so it runs on its own thread; a foreground loop
     /// redraws progress until the result lands.
-    fn launch_review(&mut self, name: String, head: String, written_with: Option<Vec<String>>, cx: &mut Context<Self>) {
-        let (Some(project), Ok(engine)) = (self.registry.by_name(&name).cloned(), self.engine.clone()) else { return };
+    fn launch_review(&mut self, name: String, req: ReviewRequest, pr: Option<(u64, String)>, cx: &mut Context<Self>) {
+        if self.registry.by_name(&name).is_none_or(|p| p.path != req.repo) {
+            return;
+        }
+        let Some(engine) = self.review_engine(&name, cx) else { return };
+        if self.author_prompt.as_ref().is_some_and(|p| p.project == name) {
+            self.author_prompt = None;
+        }
         let log = Arc::new(Mutex::new(Vec::new()));
-        // Review exactly the commit the run is filed under, even if HEAD moves meanwhile.
-        let req = ReviewRequest { head: head.clone(), written_with, ..ReviewRequest::for_project(&project) };
-        let key = run_key(&req.base, &head);
+        let key = run_key(&req.base, &req.head);
         let progress = log.clone();
         self.runs.insert((name.clone(), key.clone()), Run::Running { started: Instant::now(), log });
         self.latest_by_project.insert(name.clone(), key.clone());
+        if let Some((number, _)) = &pr {
+            self.latest_pr_head.insert((name.clone(), *number), key.clone());
+        }
         cx.notify();
         run_in_background(
             cx,
             move || {
+                if let Some((number, base_ref)) = pr {
+                    git::fetch_pr_head(&req.repo, number).map_err(|e| format!("{e:#}"))?;
+                    git::fetch_branch(&req.repo, &base_ref).map_err(|e| format!("{e:#}"))?;
+                }
                 engine
                     .review(&req, |line| {
                         let mut l = progress.lock().unwrap();
@@ -608,7 +581,13 @@ impl DiffyApp {
                     .gap_2()
                     .child(
                         button("base", format!("HEAD vs {} ▾", project.base), false)
-                            .on_click(cx.listener(|app, _, _, cx| app.toggle_base_picker(cx))),
+                            .max_w(px(280.))
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .on_click(cx.listener(|app, _, _, cx| {
+                                app.base_picker_open = !app.base_picker_open;
+                                cx.notify();
+                            })),
                     )
                     .child(
                         button("run", if running { "Reviewing…" } else { "Run review" }, !running)
@@ -635,6 +614,7 @@ impl DiffyApp {
             .p_6()
             .overflow_hidden()
             .child(header)
+            .when(self.base_picker_open, |d| d.child(self.render_base_picker(&project, cx)))
             .child(tabs)
             .child(div().flex_1().flex().flex_col().overflow_hidden().child(body))
             .into_any_element()
@@ -717,18 +697,24 @@ pub(crate) fn run_in_background<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
     done: impl FnOnce(&mut DiffyApp, T, &mut Context<DiffyApp>) + 'static,
 ) {
-    let slot: Arc<Mutex<Option<T>>> = Arc::default();
-    let writer = slot.clone();
-    std::thread::spawn(move || *writer.lock().unwrap() = Some(work()));
+    let mut worker = Some(std::thread::spawn(work));
     cx.spawn(async move |this, cx| {
         let mut done = Some(done);
         loop {
             cx.background_executor().timer(Duration::from_millis(400)).await;
-            let finished = slot.lock().unwrap().take();
+            let finished = worker.take_if(|w| w.is_finished()).map(|w| w.join());
             let alive = this
-                .update(cx, |app, cx| match finished {
-                    Some(v) => (done.take().expect("called once"))(app, v, cx),
-                    None => cx.notify(),
+                .update(cx, |app, cx| {
+                    match finished {
+                        Some(Ok(v)) => (done.take().expect("called once"))(app, v, cx),
+                        // The work panicked: say so instead of waiting forever for a result.
+                        Some(Err(_)) => {
+                            done = None;
+                            app.error = Some("Diffy hit an internal error; restart the app (details are on stderr).".into());
+                            cx.notify();
+                        }
+                        None => cx.notify(),
+                    }
                 })
                 .is_ok();
             if done.is_none() || !alive {

@@ -26,7 +26,6 @@ export function normalizeSeverity(s: string): Severity {
   return (SEVERITIES as readonly string[]).includes(s) ? (s as Severity) : (LEGACY_SEVERITY[s] ?? "minor");
 }
 
-export type ReviewMode = "single" | "parallel";
 /** Human label for a plan mode; also maps the old names (solo / fanout) of stored runs. */
 export function reviewModeLabel(mode: string | undefined, units = 0): string {
   if (mode === "single" || mode === "solo") return "Single reviewer";

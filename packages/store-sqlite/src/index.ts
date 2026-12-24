@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
 import Database from "better-sqlite3";
-import type { Finding, ReviewDetail, ReviewSummary, Store, Usage, UsageRow } from "@diffy/core";
+import { CLI_NAMES, type Finding, type ReviewDetail, type ReviewSummary, type Store, type Usage, type UsageRow, type UsageTotals } from "@diffy/core";
 
 const STALE_RUNNING_MS = 30 * 60 * 1000;
 const SCHEMA = readFileSync(new URL("./schema.sql", import.meta.url), "utf8");
@@ -12,15 +12,24 @@ export function createSqliteStore(path: string): Store {
   const db = new Database(path);
   db.pragma("journal_mode = WAL");
   db.exec(SCHEMA);
+  // Before billing was persisted, only the CLI providers ran on subscriptions.
+  db.transaction(() => {
+    if (db.prepare("SELECT 1 FROM pragma_table_info('usage') WHERE name = 'billing'").get()) return;
+    db.exec("ALTER TABLE usage ADD COLUMN billing TEXT NOT NULL DEFAULT 'api'");
+    const backfill = db.prepare("UPDATE usage SET billing = 'subscription' WHERE provider = ?");
+    for (const cli of CLI_NAMES) backfill.run(cli);
+  }).immediate();
 
   const now = () => new Date().toISOString();
 
+  const TOTALS = `COUNT(u.review_id) AS calls, COUNT(*) FILTER (WHERE u.billing = 'subscription') AS subscriptionCalls,
+    COALESCE(SUM(u.cost_usd), 0) AS costUsd`;
   const SUMMARY_SQL = `SELECT r.id, r.project_id, r.pr_number, r.head_sha, r.trigger, r.status, r.note, r.started_at, r.finished_at,
-      r.findings_json, r.meta_json, COALESCE((SELECT SUM(cost_usd) FROM usage u WHERE u.review_id = r.id), 0) AS cost
-    FROM reviews r`;
-  type Row = { id: string; project_id: string; pr_number: number; head_sha: string; trigger: string; status: ReviewSummary["status"]; note: string | null; started_at: string; finished_at: string | null; findings_json: string; meta_json: string | null; cost: number };
+      r.findings_json, r.meta_json, ${TOTALS}
+    FROM reviews r LEFT JOIN usage u ON u.review_id = r.id`;
+  type Row = UsageTotals & { id: string; project_id: string; pr_number: number; head_sha: string; trigger: string; status: ReviewSummary["status"]; note: string | null; started_at: string; finished_at: string | null; findings_json: string; meta_json: string | null };
   const toSummary = (r: Row): ReviewSummary => {
-    const meta = r.meta_json ? (JSON.parse(r.meta_json) as { plan?: { mode?: string } }) : null;
+    const meta = r.meta_json ? (JSON.parse(r.meta_json) as ReviewDetail["meta"]) : null;
     return {
       id: r.id,
       projectId: r.project_id,
@@ -32,28 +41,31 @@ export function createSqliteStore(path: string): Store {
       startedAt: r.started_at,
       finishedAt: r.finished_at,
       findingsCount: (JSON.parse(r.findings_json) as unknown[]).length,
-      costUsd: r.cost,
+      costUsd: r.costUsd,
+      calls: r.calls,
+      subscriptionCalls: r.subscriptionCalls,
+      reviewer: meta?.reviewer,
       mode: meta?.plan?.mode ?? null,
     };
   };
 
   return {
     async listReviews(projectId, limit = 100) {
-      return (db.prepare(`${SUMMARY_SQL} WHERE r.project_id = ? ORDER BY r.started_at DESC LIMIT ?`).all(projectId, limit) as Row[]).map(toSummary);
+      return (db.prepare(`${SUMMARY_SQL} WHERE r.project_id = ? GROUP BY r.id ORDER BY r.started_at DESC LIMIT ?`).all(projectId, limit) as Row[]).map(toSummary);
     },
 
     async getReview(reviewId): Promise<ReviewDetail | null> {
-      const r = db.prepare(`${SUMMARY_SQL} WHERE r.id = ?`).get(reviewId) as Row | undefined;
+      const r = db.prepare(`${SUMMARY_SQL} WHERE r.id = ? GROUP BY r.id`).get(reviewId) as Row | undefined;
       if (!r) return null;
-      const usage = (
-        db.prepare("SELECT provider, model, role, input_tokens, cached_input_tokens, output_tokens, cost_usd FROM usage WHERE review_id = ? ORDER BY rowid").all(reviewId) as any[]
-      ).map((u): Usage => ({ provider: u.provider, model: u.model, role: u.role, inputTokens: u.input_tokens, cachedInputTokens: u.cached_input_tokens, outputTokens: u.output_tokens, costUsd: u.cost_usd }));
+      const usage = db.prepare(`SELECT provider, model, role, billing, input_tokens AS inputTokens,
+          cached_input_tokens AS cachedInputTokens, output_tokens AS outputTokens, cost_usd AS costUsd
+        FROM usage WHERE review_id = ? ORDER BY rowid`).all(reviewId) as Usage[];
       return { ...toSummary(r), findings: JSON.parse(r.findings_json) as Finding[], meta: r.meta_json ? JSON.parse(r.meta_json) : null, usage };
     },
 
     async usageBreakdown(projectId) {
-      const sql = `SELECT r.project_id AS projectId, substr(u.at, 1, 7) AS month, u.role, u.model, COUNT(*) AS calls,
-          SUM(u.input_tokens) AS inputTokens, SUM(u.cached_input_tokens) AS cachedInputTokens, SUM(u.output_tokens) AS outputTokens, SUM(u.cost_usd) AS costUsd
+      const sql = `SELECT r.project_id AS projectId, substr(u.at, 1, 7) AS month, u.role, u.model, ${TOTALS},
+          SUM(u.input_tokens) AS inputTokens, SUM(u.cached_input_tokens) AS cachedInputTokens, SUM(u.output_tokens) AS outputTokens
         FROM usage u JOIN reviews r ON r.id = u.review_id ${projectId ? "WHERE r.project_id = ?" : ""}
         GROUP BY r.project_id, month, u.role, u.model ORDER BY month DESC, costUsd DESC`;
       return (projectId ? db.prepare(sql).all(projectId) : db.prepare(sql).all()) as UsageRow[];
@@ -109,10 +121,10 @@ export function createSqliteStore(path: string): Store {
     },
 
     async recordUsage(reviewId, items) {
-      const stmt = db.prepare("INSERT INTO usage (review_id, provider, model, role, input_tokens, cached_input_tokens, output_tokens, cost_usd, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+      const stmt = db.prepare("INSERT INTO usage (review_id, provider, model, role, input_tokens, cached_input_tokens, output_tokens, cost_usd, billing, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
       const at = now();
       db.transaction(() => {
-        for (const u of items) stmt.run(reviewId, u.provider, u.model, u.role, u.inputTokens, u.cachedInputTokens, u.outputTokens, u.costUsd, at);
+        for (const u of items) stmt.run(reviewId, u.provider, u.model, u.role, u.inputTokens, u.cachedInputTokens, u.outputTokens, u.costUsd, u.billing ?? "api", at);
       })();
     },
 
@@ -123,11 +135,9 @@ export function createSqliteStore(path: string): Store {
       return row?.head_sha ?? null;
     },
 
-    async monthlyCostUsd(projectId, month) {
-      const row = db
-        .prepare("SELECT COALESCE(SUM(u.cost_usd), 0) AS total FROM usage u JOIN reviews r ON r.id = u.review_id WHERE r.project_id = ? AND substr(u.at, 1, 7) = ?")
-        .get(projectId, month) as { total: number };
-      return row.total;
+    async monthlyUsage(projectId, month) {
+      return db.prepare(`SELECT ${TOTALS} FROM usage u JOIN reviews r ON r.id = u.review_id
+        WHERE r.project_id = ? AND substr(u.at, 1, 7) = ?`).get(projectId, month) as UsageTotals;
     },
 
     async linkComment(reviewId, findingId, commentId) {

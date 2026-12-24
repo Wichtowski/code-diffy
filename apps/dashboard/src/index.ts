@@ -2,14 +2,18 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import {
   computeStats,
+  DRIVERS,
+  formatCost,
   loadPackSkills,
   monthOf,
   normalizeSeverity,
   reviewAsText,
+  reviewedByLine,
   reviewModeLabel,
   SEVERITIES,
   SEVERITY_ICON,
   SEVERITY_LABEL,
+  sumTotals,
   sumUsage,
   type DiffyConfig,
   type Finding,
@@ -58,12 +62,26 @@ a{color:var(--accent)}code{font-size:12px}.muted{color:var(--muted)}
 </style></head><body><header><b>Diffy</b><a href="/">Projects</a><a href="/usage">Usage</a><a href="/skills">Skills</a></header><main>${body}</main></body></html>`;
 }
 
-// Links into the code host. Projects are GitHub "owner/repo" today; other hosts plug in here.
-const repoUrl = (projectId: string) => `https://github.com/${projectId.split("/").map(encodeURIComponent).join("/")}`;
-const prUrl = (projectId: string, pr: number) => `${repoUrl(projectId)}/pull/${pr}`;
-const commitUrl = (projectId: string, pr: number, sha: string) => `${prUrl(projectId, pr)}/commits/${encodeURIComponent(sha)}`;
+const projectPath = (id: string) => id.split("/").map(encodeURIComponent).join("/");
+const projectLink = (id: string) => `<a href="/p/${projectPath(id)}">${esc(id)}</a>`;
 const ext = (href: string, label: string) => `<a href="${esc(href)}" target="_blank" rel="noopener">${label}</a>`;
-const shaLink = (projectId: string, pr: number, sha: string) => ext(commitUrl(projectId, pr, sha), `<code>${esc(sha.slice(0, 7))}</code>`);
+
+/** Local reviews use PR number 0. Keep the SHA and range visible without inventing a host. */
+function reviewLinks(r: ReviewSummary, fromSha?: string) {
+  const repo = r.trigger === "local" || r.prNumber === 0 ? null : `https://github.com/${projectPath(r.projectId)}`;
+  const pr = repo && `${repo}/pull/${r.prNumber}`;
+  const commit = (sha: string) => {
+    const code = `<code>${esc(sha)}</code>`;
+    return pr ? ext(`${pr}/commits/${encodeURIComponent(r.headSha)}`, code) : code;
+  };
+  const range = fromSha && `<code>${esc(fromSha.slice(0, 7))}…${esc(r.headSha.slice(0, 7))}</code>`;
+  const diff = repo && fromSha && range ? ext(`${repo}/compare/${encodeURIComponent(fromSha)}...${encodeURIComponent(r.headSha)}`, range) : range;
+  return {
+    summary: `${pr ? ext(pr, `#${r.prNumber}`) + " " : ""}${commit(r.headSha.slice(0, 7))}`,
+    title: pr ? ext(pr, `PR #${r.prNumber}`) : "Local review",
+    revisions: [`Reviewed commit ${commit(r.headSha)}`, diff && `diff ${diff}`, repo && ext(repo, "repository")].filter(Boolean).join(" · "),
+  };
+}
 
 const tile = (k: string, v: string) => `<div class="tile"><div class="v">${v}</div><div class="k">${esc(k)}</div></div>`;
 const status = (s: string) => `<span class="pill ${STATUS[s] ?? ""}">${esc(s)}</span>`;
@@ -74,32 +92,32 @@ async function projectsPage(store: Store, config: DiffyConfig): Promise<string> 
   const rows: string[] = [];
   for (const p of await store.listProjects()) {
     const runs = await store.listReviews(p.id, 1000);
-    const cost = await store.monthlyCostUsd(p.id, month);
+    const cost = await store.monthlyUsage(p.id, month);
     const stats = computeStats(await store.feedback(p.id));
-    rows.push(`<tr><td><a href="/p/${esc(p.id)}">${esc(p.id)}</a></td><td class="n">${runs.length}</td><td>${runs[0] ? `${when(runs[0].startedAt)} ${status(runs[0].status)}` : "—"}</td>
-<td class="n">${money(cost)} / ${money(config.budgetUsdPerMonth)}</td><td class="n">${stats.withSignal ? `${pct(stats.usefulRate)} <span class="muted">(${stats.withSignal})</span>` : "—"}</td></tr>`);
+    rows.push(`<tr><td>${projectLink(p.id)}</td><td class="n">${runs.length}</td><td>${runs[0] ? `${when(runs[0].startedAt)} ${status(runs[0].status)}` : "—"}</td>
+<td class="n">${formatCost(cost)}${cost.calls && cost.calls === cost.subscriptionCalls ? "" : ` / ${money(config.budgetUsdPerMonth)}`}</td><td class="n">${stats.withSignal ? `${pct(stats.usefulRate)} <span class="muted">(${stats.withSignal})</span>` : "—"}</td></tr>`);
   }
   return page(
     "Projects",
-    `<h1>Projects</h1><table><tr><th>Project</th><th class="n">Runs</th><th>Last run</th><th class="n">Cost ${esc(month)} / budget</th><th class="n">Useful</th></tr>${rows.join("") || `<tr><td colspan="5" class="muted">No projects yet. Install the GitHub App on a repo.</td></tr>`}</table>`,
+    `<h1>Projects</h1><table><tr><th>Project</th><th class="n">Runs</th><th>Last run</th><th class="n">Cost ${esc(month)} / budget</th><th class="n">Useful</th></tr>${rows.join("") || `<tr><td colspan="5" class="muted">No projects yet. Run a local review or install the GitHub App.</td></tr>`}</table>`,
   );
 }
 
 async function projectPage(store: Store, projectId: string): Promise<string> {
   const runs = await store.listReviews(projectId, 200);
   const stats = computeStats(await store.feedback(projectId));
-  const total = runs.reduce((n, r) => n + r.costUsd, 0);
+  const total = sumTotals(runs);
   const rows = runs
     .map(
-      (r) => `<tr><td><a href="/r/${esc(r.id)}">${when(r.startedAt)}</a></td><td>${ext(prUrl(projectId, r.prNumber), `#${r.prNumber}`)} ${shaLink(projectId, r.prNumber, r.headSha)}</td><td>${esc(r.trigger)}</td>
-<td>${status(r.status)}</td><td>${esc(r.mode ?? "—")}</td><td class="n">${r.findingsCount}</td><td class="n">${money(r.costUsd)}</td><td class="n">${duration(r)}</td><td class="muted">${esc(r.note ?? "")}</td></tr>`,
+      (r) => `<tr><td><a href="/r/${esc(r.id)}">${when(r.startedAt)}</a></td><td>${reviewLinks(r).summary}</td><td>${esc(r.trigger)}</td><td>${esc(r.reviewer ? DRIVERS[r.reviewer.cli]?.label ?? r.reviewer.cli : "—")}</td>
+<td>${status(r.status)}</td><td>${esc(r.mode ?? "—")}</td><td class="n">${r.findingsCount}</td><td class="n">${formatCost(r)}</td><td class="n">${duration(r)}</td><td class="muted">${esc(r.note ?? "")}</td></tr>`,
     )
     .join("");
   const layers = Object.entries(stats.byLayer).map(([k, b]) => tile(`useful · ${k}`, b.withSignal ? pct(b.usefulRate) : "—")).join("");
   return page(
     projectId,
-    `<h1>${esc(projectId)}</h1><div class="tiles">${tile("runs", String(runs.length))}${tile("total cost", money(total))}${tile("findings with feedback", String(stats.withSignal))}${tile("useful", stats.withSignal ? pct(stats.usefulRate) : "—")}${layers}</div>
-<h2>Runs</h2><table><tr><th>Started</th><th>PR · commit</th><th>Trigger</th><th>Status</th><th>Scope</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="9" class="muted">No runs yet.</td></tr>`}</table>`,
+    `<h1>${esc(projectId)}</h1><div class="tiles">${tile("runs", String(runs.length))}${tile("total cost", formatCost(total))}${tile("findings with feedback", String(stats.withSignal))}${tile("useful", stats.withSignal ? pct(stats.usefulRate) : "—")}${layers}</div>
+<h2>Runs</h2><table><tr><th>Started</th><th>PR · commit</th><th>Trigger</th><th>Reviewer</th><th>Status</th><th>Scope</th><th class="n">Findings</th><th class="n">Cost</th><th class="n">Time</th><th>Note</th></tr>${rows || `<tr><td colspan="10" class="muted">No runs yet.</td></tr>`}</table>`,
   );
 }
 
@@ -119,16 +137,9 @@ document.getElementById("copy-review").addEventListener("click", async (ev) => {
 
 async function runPage(store: Store, r: ReviewDetail): Promise<string> {
   const feedback = new Map((await store.feedback(r.projectId)).filter((f) => f.reviewId === r.id).map((f) => [f.findingId, f]));
-  const meta = (r.meta ?? {}) as {
-    plan?: { mode: string; rationale: string; units: { id: string; tier: string; question: string; skills: string[]; ok: boolean; error?: string }[] };
-    skillsUsed?: string[];
-    skillNotes?: string[];
-    notReviewed?: string[];
-    ignored?: string[];
-    dropped?: { title: string; reason: string }[];
-    configErrors?: string[];
-    fromSha?: string;
-  };
+  const meta = r.meta ?? {};
+  const links = reviewLinks(r, meta.fromSha);
+  const reviewer = r.reviewer ? reviewedByLine(r.reviewer, meta.authorship) : undefined;
   const finding = (f: Finding) => {
     const fb = feedback.get(f.id);
     const signal = fb ? `👍 ${fb.thumbsUp} · 👎 ${fb.thumbsDown}${fb.actedOn ? " · <span class=\"ok\">acted on</span>" : ""}${fb.replies.length ? ` · ${fb.replies.length} repl${fb.replies.length > 1 ? "ies" : "y"}` : ""}` : `<span class="muted">not inline</span>`;
@@ -140,17 +151,13 @@ async function runPage(store: Store, r: ReviewDetail): Promise<string> {
     ? `<table><tr><th>Unit</th><th>Tier</th><th>Question</th><th>Skills</th><th>Result</th></tr>${meta.plan.units.map((u) => `<tr><td>${esc(u.id)}</td><td>${esc(u.tier)}</td><td>${esc(u.question)}</td><td>${esc(u.skills.join(", "))}</td><td>${u.ok ? '<span class="ok">ok</span>' : `<span class="bad">failed</span> ${esc(u.error ?? "")}`}</td></tr>`).join("")}</table>`
     : "";
   const byRole = sumUsage(r.usage).byRole;
-  const usage = `<table><tr><th>Role</th><th class="n">Calls</th><th class="n">Cost</th></tr>${Object.entries(byRole).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v.calls}</td><td class="n">${money(v.costUsd)}</td></tr>`).join("")}</table>`;
+  const usage = `<table><tr><th>Role</th><th class="n">Calls</th><th class="n">Cost</th></tr>${Object.entries(byRole).map(([k, v]) => `<tr><td>${esc(k)}</td><td class="n">${v.calls}</td><td class="n">${formatCost(v)}</td></tr>`).join("")}</table>`;
   const list = (title: string, items?: string[]) => (items?.length ? `<h2>${esc(title)}</h2><ul>${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
   return page(
     `Run ${r.id.slice(0, 8)}`,
-    `<h1><a href="/p/${esc(r.projectId)}">${esc(r.projectId)}</a> · ${ext(prUrl(r.projectId, r.prNumber), `PR #${r.prNumber}`)} ${status(r.status)}</h1>
-<p>Reviewed commit ${ext(commitUrl(r.projectId, r.prNumber, r.headSha), `<code>${esc(r.headSha)}</code>`)}${
-      meta.fromSha
-        ? ` · diff ${ext(`${repoUrl(r.projectId)}/compare/${encodeURIComponent(meta.fromSha)}...${encodeURIComponent(r.headSha)}`, `<code>${esc(meta.fromSha.slice(0, 7))}…${esc(r.headSha.slice(0, 7))}</code>`)}`
-        : ""
-    } · ${ext(repoUrl(r.projectId), "repository")}</p>
-<div class="tiles">${tile("review", esc(reviewModeLabel(meta.plan?.mode, meta.plan?.units.length ?? 0)))}${tile("findings", String(r.findings.length))}${tile("cost", money(r.costUsd))}${tile("time", duration(r))}${tile("trigger", esc(r.trigger))}</div>
+    `<h1>${projectLink(r.projectId)} · ${links.title} ${status(r.status)}</h1>
+<p>${links.revisions}</p>${reviewer ? `<p>${esc(reviewer)}</p>` : ""}
+<div class="tiles">${tile("review", esc(reviewModeLabel(meta.plan?.mode, meta.plan?.units.length ?? 0)))}${tile("findings", String(r.findings.length))}${tile("cost", formatCost(r))}${tile("time", duration(r))}${tile("trigger", esc(r.trigger))}</div>
 ${r.note ? `<p><b>${esc(r.note)}</b></p>` : ""}${meta.plan ? `<h2>Plan</h2><p>${esc(meta.plan.rationale)}</p>${units}` : ""}
 <h2>Findings</h2>${r.findings.length ? `<p class="muted">${sevCounts(r.findings)}</p>` : ""}${[...r.findings].sort((a, b) => SEVERITIES.indexOf(sevOf(a)) - SEVERITIES.indexOf(sevOf(b))).map(finding).join("") || '<p class="muted">No findings.</p>'}
 ${list("Skills loaded", meta.skillsUsed)}${list("Skill catalog notes", meta.skillNotes)}${list("Dropped by verification", meta.dropped?.map((d) => `${d.title} — ${d.reason}`))}
@@ -163,12 +170,12 @@ ${copyButton(reviewAsText({ projectId: r.projectId, prNumber: r.prNumber, headSh
 async function usagePage(store: Store): Promise<string> {
   const rows = await store.usageBreakdown();
   const body = rows
-    .map((u) => `<tr><td>${esc(u.month)}</td><td><a href="/p/${esc(u.projectId)}">${esc(u.projectId)}</a></td><td>${esc(u.role)}</td><td><code>${esc(u.model)}</code></td><td class="n">${u.calls}</td><td class="n">${u.inputTokens.toLocaleString()}</td><td class="n">${u.cachedInputTokens.toLocaleString()}</td><td class="n">${u.outputTokens.toLocaleString()}</td><td class="n">${money(u.costUsd)}</td></tr>`)
+    .map((u) => `<tr><td>${esc(u.month)}</td><td>${projectLink(u.projectId)}</td><td>${esc(u.role)}</td><td><code>${esc(u.model)}</code></td><td class="n">${u.calls}</td><td class="n">${u.inputTokens.toLocaleString()}</td><td class="n">${u.cachedInputTokens.toLocaleString()}</td><td class="n">${u.outputTokens.toLocaleString()}</td><td class="n">${formatCost(u)}</td></tr>`)
     .join("");
-  const total = rows.reduce((n, u) => n + u.costUsd, 0);
+  const total = sumTotals(rows);
   return page(
     "Usage",
-    `<h1>Usage</h1><div class="tiles">${tile("total cost", money(total))}${tile("model calls", String(rows.reduce((n, u) => n + u.calls, 0)))}</div>
+    `<h1>Usage</h1><div class="tiles">${tile("total cost", formatCost(total))}${tile("model calls", String(total.calls))}</div>
 <table><tr><th>Month</th><th>Project</th><th>Role</th><th>Model</th><th class="n">Calls</th><th class="n">Input</th><th class="n">Cached</th><th class="n">Output</th><th class="n">Cost</th></tr>${body || '<tr><td colspan="9" class="muted">No usage yet.</td></tr>'}</table>`,
   );
 }
@@ -178,7 +185,7 @@ async function skillsPage(store: Store, config: DiffyConfig, workdir: string): P
   for (const p of await store.listProjects()) {
     for (const r of await store.listReviews(p.id, 1000)) {
       const d = await store.getReview(r.id);
-      for (const s of ((d?.meta as { skillsUsed?: string[] } | null)?.skillsUsed ?? [])) used.set(s, (used.get(s) ?? 0) + 1);
+      for (const s of d?.meta?.skillsUsed ?? []) used.set(s, (used.get(s) ?? 0) + 1);
     }
   }
   const sections: string[] = [];
@@ -193,13 +200,12 @@ async function skillsPage(store: Store, config: DiffyConfig, workdir: string): P
     } catch (e) {
       rows = `<tr><td colspan="3" class="bad">unavailable: ${esc((e as Error).message)}</td></tr>`;
     }
-    sections.push(`<h2>${esc(pack.name)} <span class="muted">${esc(pack.url)} @ <code>${esc(pack.commit.slice(0, 7))}</code>${pack.path ? ` /${esc(pack.path)}` : ""}${config.lockedSkills.length ? "" : ""}</span></h2>
+    sections.push(`<h2>${esc(pack.name)} <span class="muted">${esc(pack.url)} @ <code>${esc(pack.commit.slice(0, 7))}</code>${pack.path ? ` /${esc(pack.path)}` : ""}</span></h2>
 <table><tr><th>Skill</th><th>Description</th><th class="n">Runs that loaded it</th></tr>${rows}</table>`);
   }
-  const locked = config.lockedSkills.length ? `<p>Locked (repos cannot extend): ${config.lockedSkills.map((s) => `<code>${esc(s)}</code>`).join(", ")}</p>` : "";
   return page(
     "Skills",
-    `<h1>Skills</h1><p class="muted">Org packs, before the per-PR relevance filter. Repo skills are merged per run; see each run's catalog notes.</p>${locked}${sections.join("")}`,
+    `<h1>Skills</h1><p class="muted">Org packs, before the per-PR relevance filter. Repo skills are merged per run; see each run's catalog notes.</p>${sections.join("")}`,
   );
 }
 

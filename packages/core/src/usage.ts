@@ -1,7 +1,7 @@
-import type { CliName } from "./model/provider.ts";
+import type { ApiProvider, CliName } from "./model/provider.ts";
 
 export type Usage = {
-  provider: "openai" | "anthropic" | "google" | "azure" | "other" | CliName;
+  provider: ApiProvider | CliName;
   model: string;
   role: string;
   inputTokens: number;
@@ -30,24 +30,33 @@ export function estimateCostUsd(u: Omit<Usage, "costUsd">, prices: PriceTable): 
   return (uncached * p.input + cached * p.cachedInput + u.outputTokens * p.output) / 1_000_000;
 }
 
-export function sumUsage(items: Usage[]): { totalCostUsd: number; subscriptionCalls: number; byRole: Record<string, { calls: number; costUsd: number }> } {
-  const byRole: Record<string, { calls: number; costUsd: number }> = {};
-  let totalCostUsd = 0;
-  let subscriptionCalls = 0;
-  for (const u of items) {
-    totalCostUsd += u.costUsd;
-    if (u.billing === "subscription") subscriptionCalls += 1;
-    const r = (byRole[u.role] ??= { calls: 0, costUsd: 0 });
-    r.calls += 1;
-    r.costUsd += u.costUsd;
+export type UsageTotals = { costUsd: number; calls: number; subscriptionCalls: number };
+
+export function sumTotals(rows: UsageTotals[]): UsageTotals {
+  const total = { costUsd: 0, calls: 0, subscriptionCalls: 0 };
+  for (const row of rows) {
+    total.costUsd += row.costUsd;
+    total.calls += row.calls;
+    total.subscriptionCalls += row.subscriptionCalls;
   }
-  return { totalCostUsd, subscriptionCalls, byRole };
+  return total;
 }
 
-/** "$1.23", "subscription" when every call ran on a CLI subscription, or "$0.40 + subscription" when mixed. */
-export function formatCost(items: Usage[]): string {
-  const { totalCostUsd, subscriptionCalls } = sumUsage(items);
-  const dollars = `$${totalCostUsd.toFixed(2)}`;
+export function sumUsage(items: Usage[]) {
+  const byRole: Record<string, UsageTotals> = Object.create(null);
+  for (const u of items) {
+    const r = (byRole[u.role] ??= { calls: 0, costUsd: 0, subscriptionCalls: 0 });
+    r.calls += 1;
+    r.costUsd += u.costUsd;
+    if (u.billing === "subscription") r.subscriptionCalls += 1;
+  }
+  return { ...sumTotals(Object.values(byRole)), byRole };
+}
+
+/** "$1.23", "subscription" for CLI calls, or "$0.40 + subscription" when mixed. */
+export function formatCost(items: Usage[] | UsageTotals): string {
+  const { costUsd, calls, subscriptionCalls } = Array.isArray(items) ? sumUsage(items) : items;
+  const dollars = `$${costUsd.toFixed(2)}`;
   if (subscriptionCalls === 0) return dollars;
-  return subscriptionCalls === items.length ? "subscription" : `${dollars} + subscription`;
+  return subscriptionCalls === calls ? "subscription" : `${dollars} + subscription`;
 }

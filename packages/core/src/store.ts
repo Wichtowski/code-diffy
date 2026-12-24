@@ -1,5 +1,6 @@
 import type { Finding } from "./findings.ts";
-import type { Usage } from "./usage.ts";
+import type { ReviewOutcome } from "./pipeline.ts";
+import type { Usage, UsageTotals } from "./usage.ts";
 
 export type ReviewStatus = "running" | "posted" | "incomplete" | "skipped" | "failed";
 
@@ -23,7 +24,7 @@ export interface Store {
   recordUsage(reviewId: string, u: Usage[]): Promise<void>;
   lastReviewedSha(projectId: string, prNumber: number): Promise<string | null>;
   /** `month` is `YYYY-MM` (UTC). */
-  monthlyCostUsd(projectId: string, month: string): Promise<number>;
+  monthlyUsage(projectId: string, month: string): Promise<UsageTotals>;
   linkComment(reviewId: string, findingId: string, commentId: number): Promise<void>;
   findingByComment(commentId: number): Promise<{ reviewId: string; findingId: string; projectId: string; prNumber: number } | null>;
   addReply(commentId: number, reply: { author: string; body: string; at: string }): Promise<void>;
@@ -36,7 +37,7 @@ export interface Store {
   usageBreakdown(projectId?: string): Promise<UsageRow[]>;
 }
 
-export type ReviewSummary = {
+export type ReviewSummary = UsageTotals & {
   id: string;
   projectId: string;
   prNumber: number;
@@ -47,13 +48,13 @@ export type ReviewSummary = {
   startedAt: string;
   finishedAt: string | null;
   findingsCount: number;
-  costUsd: number;
+  reviewer?: ReviewOutcome["reviewer"];
   mode: string | null;
 };
 
-export type ReviewDetail = ReviewSummary & { findings: Finding[]; meta: Record<string, unknown> | null; usage: Usage[] };
+export type ReviewDetail = ReviewSummary & { findings: Finding[]; meta: Partial<ReviewOutcome> | null; usage: Usage[] };
 
-export type UsageRow = { projectId: string; month: string; role: string; model: string; calls: number; inputTokens: number; cachedInputTokens: number; outputTokens: number; costUsd: number };
+export type UsageRow = UsageTotals & { projectId: string; month: string; role: string; model: string; inputTokens: number; cachedInputTokens: number; outputTokens: number };
 
 export function monthOf(date: Date): string {
   return date.toISOString().slice(0, 7);

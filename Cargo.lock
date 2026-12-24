@@ -1141,7 +1141,6 @@ dependencies = [
 name = "diffy-app"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "diffy-local",
  "gpui",
@@ -1167,6 +1166,7 @@ dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "smol",
  "tempfile",
 ]
 

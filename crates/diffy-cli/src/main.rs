@@ -163,7 +163,7 @@ fn to_json(o: &ReviewOutcome) -> serde_json::Value {
         "durationMs": o.duration_ms,
         "costUsd": o.cost_usd(),
         "cost": o.cost_label(),
-        "reviewedBy": o.reviewed_by(),
+        "reviewedBy": o.reviewed_by,
         "notReviewed": o.not_reviewed,
         "findings": o.findings.iter().map(|f| serde_json::json!({
             "severity": f.severity.label().to_lowercase(),
@@ -176,7 +176,7 @@ fn to_json(o: &ReviewOutcome) -> serde_json::Value {
 fn print_outcome(p: &Project, o: &ReviewOutcome) {
     println!();
     println!("{} — {}{}", p.name, o.status, o.note.as_ref().map(|n| format!(": {n}")).unwrap_or_default());
-    if let Some(line) = o.reviewed_by() {
+    if let Some(line) = &o.reviewed_by {
         println!("{line}");
     }
     if let Some(plan) = &o.plan {

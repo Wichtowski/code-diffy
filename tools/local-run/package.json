@@ -6,11 +6,8 @@
   "exports": {
     ".": "./src/run.ts"
   },
-  "bin": {
-    "diffy-local": "./src/main.ts"
-  },
   "scripts": {
-    "start": "tsx --env-file-if-exists=../../.env src/main.ts"
+    "start": "tsx src/main.ts"
   },
   "dependencies": {
     "@diffy/core": "workspace:*",

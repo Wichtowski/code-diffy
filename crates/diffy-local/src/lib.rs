@@ -8,8 +8,9 @@ pub mod engine;
 pub mod git;
 pub mod github;
 pub mod outcome;
+mod process;
 pub mod registry;
 
 pub use engine::{Engine, ReviewRequest};
-pub use outcome::{Authorship, Finding, ReviewOutcome, Reviewer, Severity};
+pub use outcome::{Authorship, Finding, ReviewOutcome, Severity};
 pub use registry::{Project, Registry};

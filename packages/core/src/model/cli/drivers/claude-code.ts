@@ -51,4 +51,12 @@ export const claudeCode: CliDriver = {
       return null;
     }
   },
+  parseError(stdout) {
+    try {
+      const r = JSON.parse(stdout.trim().split("\n").at(-1) ?? "");
+      return r.is_error && typeof r.result === "string" ? r.result : null;
+    } catch {
+      return null;
+    }
+  },
 };

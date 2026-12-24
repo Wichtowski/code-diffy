@@ -2,9 +2,12 @@
 
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
+
+use crate::process::timed_output;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Commit {
@@ -29,24 +32,51 @@ pub struct Branch {
 
 /// `owner/repo` for a GitHub remote URL in any of the usual forms; `None` for other hosts.
 pub fn github_slug(url: &str) -> Option<String> {
+    github_slug_with_ssh(url, &mut smol::process::Command::new("ssh"))
+}
+
+fn github_slug_with_ssh(url: &str, ssh: &mut smol::process::Command) -> Option<String> {
     let url = url.trim();
-    let path = if let Some(rest) = url.strip_prefix("git@github.com:") {
-        rest
-    } else {
-        let (_, rest) = url.split_once("://")?;
+    let (authority, path, is_ssh) = if let Some((scheme, rest)) = url.split_once("://") {
         let (authority, path) = rest.split_once('/')?;
-        let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-        if !host.eq_ignore_ascii_case("github.com") {
-            return None;
-        }
-        path
+        let is_ssh = match scheme {
+            "ssh" | "git+ssh" => true,
+            "https" | "http" | "git" => false,
+            _ => return None,
+        };
+        let authority = match authority.rsplit_once(':') {
+            Some((target, port)) if is_ssh && port.parse::<u16>().is_ok() => target,
+            _ => authority,
+        };
+        (authority, path, is_ssh)
+    } else {
+        let (authority, path) = url.split_once(':')?;
+        (authority, path, true)
     };
     let path = path.trim_end_matches('/');
     let path = path.strip_suffix(".git").unwrap_or(path);
-    match path.split('/').collect::<Vec<_>>()[..] {
-        [owner, repo] if !owner.is_empty() && !repo.is_empty() => Some(format!("{owner}/{repo}")),
-        _ => None,
+    let (owner, repo) = path.split_once('/')?;
+    if owner.is_empty() || repo.is_empty() || repo.contains('/') {
+        return None;
     }
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    if host.eq_ignore_ascii_case("github.com") || (is_ssh && github_alias(ssh, authority)) {
+        return Some(path.to_owned());
+    }
+    None
+}
+
+/// Ask OpenSSH about the actual HostName, including Host aliases and Include files. No
+/// connection is made. Limit inputs before OpenSSH can expand them in a user's Match exec.
+fn github_alias(ssh: &mut smol::process::Command, authority: &str) -> bool {
+    let host = authority.strip_prefix("git@").unwrap_or(authority);
+    if host.is_empty() || host.starts_with('-') || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
+        return false;
+    }
+    ssh.args(["-G", "-T", "-o", "CanonicalizeHostname=no", "--", authority]);
+    timed_output(ssh, Duration::from_secs(3)).is_ok_and(|out| {
+        out.status.success() && String::from_utf8_lossy(&out.stdout).lines().any(|line| line.eq_ignore_ascii_case("hostname github.com"))
+    })
 }
 
 /// The GitHub slug of the repo's `origin`, if it has one on GitHub.
@@ -227,9 +257,38 @@ mod tests {
         ] {
             assert_eq!(github_slug(u).as_deref(), Some("Wichtowski/code-diffy"), "{u}");
         }
-        assert_eq!(github_slug("git@gitlab.com:a/b.git"), None);
         assert_eq!(github_slug("/srv/git/repo.git"), None);
         assert_eq!(github_slug("https://github.com/only-owner"), None);
+    }
+
+    #[test]
+    fn resolves_only_configured_github_ssh_aliases() {
+        let t = TempDir::new().unwrap();
+        let config = t.path().join("ssh_config");
+        std::fs::write(&config, "Host github.com-private work\n  HostName github.com\nHost github.com-company\n  HostName gitlab.com\n")
+            .unwrap();
+        let slug = |url| github_slug_with_ssh(url, smol::process::Command::new("ssh").arg("-F").arg(&config));
+        for url in ["git@github.com-private:o/r.git", "ssh://git@work/o/r", "ssh://git@work:22/o/r", "work:o/r"] {
+            assert_eq!(slug(url).as_deref(), Some("o/r"), "{url}");
+        }
+        for url in [
+            "git@gitlab.com:a/b.git",
+            "git@github.com-company:o/r",
+            "git@github.com.other:o/r",
+            "https://work/o/r",
+            "https://github.com-private/o/r",
+        ] {
+            assert_eq!(slug(url), None, "{url}");
+        }
+    }
+
+    #[test]
+    fn ssh_options_and_unsafe_hosts_are_not_looked_up() {
+        for url in ["-oHostName=github.com:o/r", "git@-option:o/r", "git@alias;test:o/r", "git@ali as:o/r", "file://github.com/o/r"] {
+            let mut ssh = smol::process::Command::new("echo");
+            ssh.arg("hostname github.com\n");
+            assert_eq!(github_slug_with_ssh(url, &mut ssh), None, "{url}");
+        }
     }
 
     #[test]
@@ -253,6 +312,14 @@ mod tests {
         assert_eq!(b[0].last.author, "t");
         assert_eq!(b[0].last.sha.len(), 40);
         assert_eq!(b[1].ahead_behind, Some((0, 0)));
+    }
+
+    #[test]
+    fn branches_preserve_slashes_in_local_names() {
+        let (_t, dir) = repo();
+        git(&dir, &["branch", "feature/x"]);
+        let b = branches(&dir, "main").unwrap();
+        assert_eq!(b.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["feat", "feature/x", "main"]);
     }
 
     #[test]

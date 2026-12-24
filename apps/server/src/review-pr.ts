@@ -1,7 +1,7 @@
 // One-off review of any PR you can read, without a webhook: pnpm review-pr <owner/repo> <number> [--delta]
 // Uses the same pipeline as the server, posts the review as your gh user (personal-token mode), records the run.
 import { execFileSync } from "node:child_process";
-import { cliProviderRefusal, createProviders, diffyPaths, loadConfig, runPipeline, sumUsage } from "@diffy/core";
+import { cliProviderRefusal, createProviders, diffyPaths, loadConfig, runPipeline, formatCost } from "@diffy/core";
 import { createSqliteStore } from "@diffy/store-sqlite";
 import { createGithubTokenAdapter } from "@diffy/vcs-github";
 
@@ -33,6 +33,6 @@ const outcome = await runPipeline(
 if (outcome === "already_running") {
   console.log("[diffy] a review of this commit is already running");
 } else {
-  console.log(`[diffy] ${outcome.status}${outcome.note ? ` — ${outcome.note}` : ""}: ${outcome.findings.length} findings, $${sumUsage(outcome.usage).totalCostUsd.toFixed(2)}, ${Math.round(outcome.durationMs / 1000)}s, plan ${outcome.plan?.mode ?? "-"}`);
+  console.log(`[diffy] ${outcome.status}${outcome.note ? ` — ${outcome.note}` : ""}: ${outcome.findings.length} findings, ${formatCost(outcome.usage)}, ${Math.round(outcome.durationMs / 1000)}s, plan ${outcome.plan?.mode ?? "-"}`);
   for (const f of outcome.findings) console.log(`  ${f.severity.padEnd(8)} ${f.layer.padEnd(7)} ${f.file}:${f.line ?? "-"}  ${f.title}`);
 }

@@ -6,6 +6,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { runToolSafely, type AgentRequest } from "../provider.ts";
+import { validateSubmission } from "../responses.ts";
 
 export type Bridge<T> = {
   /** `http://127.0.0.1:<port>/<64 hex chars>`: the only path that answers. */
@@ -53,11 +54,9 @@ export async function startBridge<T>(req: Pick<AgentRequest<T>, "tools" | "submi
     if (toolCalls > req.maxTurns + OVER_BUDGET_SLACK) markOverBudget();
     if (name === req.submit.name) {
       if (output !== null) return SUBMITTED;
-      const objection = req.beforeSubmit?.() ?? null;
-      if (objection) return `ERROR: ${objection}`;
-      const parsed = req.submit.schema.safeParse(args);
-      if (!parsed.success) return `ERROR: ${z.prettifyError(parsed.error)}`;
-      output = parsed.data;
+      const result = validateSubmission(req, args);
+      if ("error" in result) return result.error;
+      output = result.output;
       markSubmitted();
       return SUBMITTED;
     }

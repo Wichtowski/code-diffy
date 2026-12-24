@@ -7,7 +7,6 @@ export * from "./cluster.ts";
 export * from "./workspace.ts";
 export * from "./repo-tools.ts";
 export * from "./model/provider.ts";
-export * from "./model/fake.ts";
 export * from "./model/openai.ts";
 export * from "./model/anthropic.ts";
 export { createProviders } from "./model/registry.ts";

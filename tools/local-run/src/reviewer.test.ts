@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import type { Availability, Commit } from "@diffy/core";
+import { reviewedByLine, type Availability, type Commit } from "@diffy/core";
 import { pickReviewer, readCommits } from "./reviewer.ts";
 
 const up = (name: Availability["name"]): Availability => ({ name, installed: true, loggedIn: true, version: "9.9.9" });
@@ -73,12 +73,17 @@ test("readCommits returns authors and full messages with trailers", async () => 
   assert.ok(commits.every((c) => /^[0-9a-f]{40}$/.test(c.sha ?? "")));
 });
 
-test("reviewedByLine names the reviewer, the authors and where the authorship came from", async () => {
-  const { reviewedByLine } = await import("./reviewer.ts");
+test("reviewedByLine names the reviewer, the authors and where the authorship came from", () => {
   const reviewer = { cli: "codex" as const, family: "openai" as const, models: { small: "a", medium: "b", large: "gpt-6.2-astra" }, sameFamily: false, authorsKnown: true };
   const authorship = { families: ["anthropic" as const], models: [], source: "detected" as const, evidence: ["e1", "e2"] };
   assert.equal(reviewedByLine(reviewer, authorship), "reviewed by Codex (openai gpt-6.2-astra) · code by anthropic (detected: 2 markers)");
   assert.equal(reviewedByLine({ ...reviewer, sameFamily: true }, { ...authorship, families: ["openai"] }), "reviewed by Codex (openai gpt-6.2-astra) · code by openai (detected: 2 markers) · same family");
   assert.equal(reviewedByLine({ ...reviewer, authorsKnown: false }, { families: [], models: [], source: "unknown", evidence: [] }), "reviewed by Codex (openai gpt-6.2-astra) · author unknown");
   assert.equal(reviewedByLine(reviewer, { families: ["google"], models: [], source: "picked", evidence: [] }), "reviewed by Codex (openai gpt-6.2-astra) · code by google (picked)");
+});
+
+test("a broken DIFFY_CLI_MODELS is reported and the default models still review", () => {
+  const r = pickReviewer({ env: { DIFFY_CLI_MODELS: "{oops" }, commits: [], reviewer: "auto", availability: [up("codex")] });
+  assert.match(r.warnings.join(), /DIFFY_CLI_MODELS is not valid JSON/);
+  assert.equal(r.reviewer?.cli, "codex");
 });

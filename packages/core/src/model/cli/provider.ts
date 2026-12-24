@@ -26,7 +26,7 @@ export function cliEnv(base: NodeJS.ProcessEnv, extra: Record<string, string>): 
   return { ...env, ...extra };
 }
 
-/** The last stderr lines for an error message, with the bridge's URL path and token removed and the length capped. */
+/** What the CLI said about its failure (the last stderr lines by default), with the bridge's URL path and token removed and the length capped. */
 function errorTail(lines: string[], secrets: string[]): string {
   let s = lines.join("\n");
   for (const secret of secrets) s = s.split(secret).join("<redacted>");
@@ -111,9 +111,10 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
       const { output } = bridge.state();
       if (output !== null) return { output, stopReason: "submitted", usage: usage() };
       if (ending === "timeout" || ending === "over_budget") return { output: null, stopReason: "max_turns", error: `${driver.label} ${ending === "timeout" ? "timed out" : "went over its turn budget"}`, usage: usage() };
-      const tail = errorTail(stderr, [new URL(bridge.url).pathname.slice(1), bridge.token]);
+      const said = driver.parseError?.(stdout);
+      const tail = errorTail(said ? [said] : stderr, [new URL(bridge.url).pathname.slice(1), bridge.token]);
       if (exit.error) return { output: null, stopReason: "error", error: `${driver.label} could not start: ${exit.error}`, usage: usage() };
-      if (exit.code !== 0) return { output: null, stopReason: "error", error: `${driver.label} exited ${exit.code}: ${tail}`, usage: usage() };
+      if (exit.code !== 0) return { output: null, stopReason: "error", error: `${driver.label} exited ${exit.code}${tail ? `: ${tail}` : ""}`, usage: usage() };
       return { output: null, stopReason: "error", error: `${driver.label} stopped without submitting${tail ? `: ${tail}` : ""}`, usage: usage() };
     } catch (e) {
       return { output: null, stopReason: "error", error: (e as Error).message, usage: usage() };

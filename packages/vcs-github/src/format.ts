@@ -1,4 +1,4 @@
-import { fenced, reviewAsText, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, sumUsage, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
+import { fenced, reviewAsText, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, formatCost, type DiffFile, type Finding, type ReviewOutcome } from "@diffy/core";
 
 export const SUMMARY_MARKER = "<!-- diffy:summary -->";
 const sev = (f: Finding) => `${SEVERITY_ICON[f.severity]} ${SEVERITY_LABEL[f.severity]} ·`;
@@ -62,7 +62,6 @@ export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInB
   if (!allInBody && offDiff.length) out.push(`_${offDiff.length} finding(s) point outside the diff, so they are listed here instead of inline._`);
   if (outcome.configErrors.length) out.push("### `.diffy.yml` problems", ...outcome.configErrors.map((e) => `- ${e}`));
 
-  const cost = sumUsage(outcome.usage).totalCostUsd;
   const details: string[] = ["<details><summary>How this review ran</summary>", ""];
   if (outcome.plan) {
     details.push(`**Review:** ${reviewModeLabel(outcome.plan.mode, outcome.plan.units.length)} — ${outcome.plan.rationale}`);
@@ -75,7 +74,7 @@ export function formatSummary(outcome: ReviewOutcome, offDiff: Finding[], allInB
   }
   if (outcome.notReviewed.length) details.push("", `**Not reviewed (file cap):** ${outcome.notReviewed.map((p) => `\`${p}\``).join(", ")}`);
   if (outcome.ignored.length) details.push("", `**Ignored:** ${outcome.ignored.map((p) => `\`${p}\``).join(", ")}`);
-  details.push("", `**Cost:** $${cost.toFixed(2)} · **Time:** ${Math.round(outcome.durationMs / 1000)}s`, "", "</details>");
+  details.push("", `**Cost:** ${formatCost(outcome.usage)} · **Time:** ${Math.round(outcome.durationMs / 1000)}s`, "", "</details>");
   out.push(...details);
 
   out.push("", "_Diffy is advisory and never blocks a merge. React 👍/👎 on comments to tell Diffy what's useful._");
