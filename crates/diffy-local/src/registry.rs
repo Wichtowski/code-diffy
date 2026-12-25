@@ -21,6 +21,9 @@ pub struct Project {
     /// Model families that write this project's code, when commits carry no markers ("openai", …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written_with: Option<Vec<String>>,
+    /// Who reviews this project: "api" or a CLI name ("codex", …). `None` picks automatically.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
     /// The `gh` account that reads this project's GitHub repository; detected on first use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_account: Option<String>,
@@ -100,8 +103,14 @@ impl Registry {
             }
             None => self.unique_name(&root),
         };
-        let project =
-            Project { name, path: root, base: base.unwrap_or(DEFAULT_BASE).to_string(), written_with: None, github_account: None };
+        let project = Project {
+            name,
+            path: root,
+            base: base.unwrap_or(DEFAULT_BASE).to_string(),
+            written_with: None,
+            reviewer: None,
+            github_account: None,
+        };
         self.projects.push(project.clone());
         self.save()?;
         Ok(project)
@@ -115,23 +124,34 @@ impl Registry {
     }
 
     pub fn set_base(&mut self, name: &str, base: &str) -> Result<()> {
-        let p = self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))?;
+        let p = self.project_mut(name)?;
         p.base = base.to_string();
         self.save()
     }
 
     /// Remember (or with `None`, forget) which model families write this project's code.
     pub fn set_written_with(&mut self, name: &str, families: Option<Vec<String>>) -> Result<()> {
-        let p = self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))?;
+        let p = self.project_mut(name)?;
         p.written_with = families.filter(|f| !f.is_empty());
+        self.save()
+    }
+
+    /// Always review this project with `reviewer`, or with `None` pick automatically.
+    pub fn set_reviewer(&mut self, name: &str, reviewer: Option<&str>) -> Result<()> {
+        let p = self.project_mut(name)?;
+        p.reviewer = reviewer.map(str::to_string);
         self.save()
     }
 
     /// Remember (or with `None`, forget) the `gh` account used for this project.
     pub fn set_github_account(&mut self, name: &str, account: Option<&str>) -> Result<()> {
-        let p = self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))?;
+        let p = self.project_mut(name)?;
         p.github_account = account.map(str::to_string);
         self.save()
+    }
+
+    fn project_mut(&mut self, name: &str) -> Result<&mut Project> {
+        self.projects.iter_mut().find(|p| p.name == name).with_context(|| format!("no project named \"{name}\""))
     }
 
     pub fn by_name(&self, name: &str) -> Option<&Project> {
@@ -204,7 +224,17 @@ mod tests {
 
         // Adding from a subfolder registers the repository root.
         let p = reg.add(&a.join("sub"), None, Some("develop")).unwrap();
-        assert_eq!(p, Project { name: "alpha".into(), path: a.clone(), base: "develop".into(), written_with: None, github_account: None });
+        assert_eq!(
+            p,
+            Project {
+                name: "alpha".into(),
+                path: a.clone(),
+                base: "develop".into(),
+                written_with: None,
+                reviewer: None,
+                github_account: None
+            }
+        );
 
         let reloaded = Registry::load(file.clone()).unwrap();
         assert_eq!(reloaded.projects(), std::slice::from_ref(&p));
@@ -224,6 +254,21 @@ mod tests {
         let reg = Registry::load(file).unwrap();
         assert_eq!(reg.projects()[0].written_with, None);
         assert_eq!(reg.projects()[0].github_account, None);
+    }
+
+    #[test]
+    fn reviewer_round_trips_and_none_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("projects.json");
+        let mut reg = Registry::load(file.clone()).unwrap();
+        let p = reg.add(&repo(tmp.path(), "alpha"), None, None).unwrap();
+        assert_eq!(crate::ReviewRequest::for_project(&p).reviewer, None);
+        reg.set_reviewer("alpha", Some("codex")).unwrap();
+        let saved = Registry::load(file.clone()).unwrap().projects()[0].clone();
+        assert_eq!(crate::ReviewRequest::for_project(&saved).reviewer.as_deref(), Some("codex"));
+        reg.set_reviewer("alpha", None).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("reviewer"));
+        assert!(reg.set_reviewer("nope", None).is_err());
     }
 
     #[test]

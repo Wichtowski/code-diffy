@@ -3,7 +3,7 @@
 use chrono::{DateTime, Utc};
 use gpui::{
     AnyView, App, AppContext, ClickEvent, Context, Div, Hsla, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Stateful, StatefulInteractiveElement, Styled, Window, div, rgb,
+    Stateful, StatefulInteractiveElement, Styled, Window, div, px, rgb,
 };
 
 // Palette (dark).
@@ -34,6 +34,37 @@ pub fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, pr
 }
 
 /// Both Git views use the same rules, including the explanatory tooltips.
+/// The scrolling list a header button opens.
+pub fn picker(id: impl Into<gpui::ElementId>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .max_h(px(220.))
+        .overflow_y_scroll()
+        .p_1()
+        .rounded_md()
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(SURFACE))
+}
+
+pub fn picker_row(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, current: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded_sm()
+        .flex_shrink_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .cursor_pointer()
+        .text_color(rgb(if current { ACCENT } else { TEXT }))
+        .hover(|s| s.bg(rgb(SURFACE_HOVER)))
+        .child(label.into())
+}
+
 pub struct ReviewActions {
     pub reviewing: bool,
     pub dirty: bool,

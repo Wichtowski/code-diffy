@@ -11,6 +11,6 @@ pub mod outcome;
 mod process;
 pub mod registry;
 
-pub use engine::{Engine, ReviewRequest};
+pub use engine::{Engine, ReviewRequest, ReviewerOption};
 pub use outcome::{Authorship, Finding, ReviewOutcome, Severity};
 pub use registry::{Project, Registry};

@@ -46,6 +46,8 @@ export interface ModelProvider {
   readonly name: ProviderName;
   structured<T>(req: StructuredRequest<T>): Promise<{ output: T; usage: Usage }>;
   runAgent<T>(req: AgentRequest<T>): Promise<AgentResult<T>>;
+  /** Subscription CLIs: the message of the usage limit this provider hit, or null. */
+  outOfQuota?(): string | null;
 }
 
 /**

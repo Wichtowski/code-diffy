@@ -4,10 +4,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { CLI_NAMES, cliProviderRefusal, formatCost, loadConfig, reviewedByLine, reviewModeLabel, SEVERITY_ICON, SEVERITY_LABEL, type CliName } from "@diffy/core";
+import { listReviewers } from "./reviewer.ts";
 import { detectLocal, runLocal, type ReviewerChoice } from "./run.ts";
 
 const USAGE =
-  "usage: pnpm local-run --repo <path> [--base main] [--head HEAD] [--json] [--reviewer auto|api|claude-code|codex|copilot|devin] [--written-with <family,…>] [--detect-only]   (spends model tokens or subscription quota)";
+  "usage: pnpm local-run --repo <path> [--base main] [--head HEAD] [--json] [--reviewer auto|api|claude-code|codex|copilot|devin] [--written-with <family,…>] [--detect-only] | --list-reviewers   (spends model tokens or subscription quota)";
 
 /** --reviewer wins, then DIFFY_PROVIDER, then automatic selection. */
 function reviewerChoice(override?: string): ReviewerChoice {
@@ -34,8 +35,13 @@ async function main() {
       "written-with": { type: "string" },
       "project-written-with": { type: "string" },
       "detect-only": { type: "boolean", default: false },
+      "list-reviewers": { type: "boolean", default: false },
     },
   });
+  if (values["list-reviewers"]) {
+    console.log(JSON.stringify(await listReviewers(process.env)));
+    return;
+  }
   if (!values.repo) {
     console.error(USAGE);
     process.exit(2);

@@ -4,7 +4,7 @@ use chrono::Utc;
 use diffy_local::Project;
 use diffy_local::git::Branch;
 use diffy_local::github::PullRequest;
-use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, px, rgb};
+use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div, rgb};
 
 use crate::app::DiffyApp;
 use crate::snapshot::{LocalData, Snapshot};
@@ -40,33 +40,11 @@ impl DiffyApp {
             Ok(l) => l,
             Err(message) => return placeholder(message.to_owned()),
         };
-        div()
-            .id("base-picker")
-            .flex()
-            .flex_col()
-            .max_h(px(220.))
-            .overflow_y_scroll()
-            .p_1()
-            .rounded_md()
-            .bg(rgb(PANEL))
-            .border_1()
-            .border_color(rgb(SURFACE))
+        picker("base-picker")
             .children(local.branches.iter().enumerate().map(|(ix, b)| {
                 let branch = b.name.clone();
-                div()
-                    .id(("branch", ix))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .flex_shrink_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .cursor_pointer()
-                    .text_color(rgb(if b.name == project.base { ACCENT } else { TEXT }))
-                    .hover(|s| s.bg(rgb(SURFACE_HOVER)))
+                picker_row(("branch", ix), b.name.clone(), b.name == project.base)
                     .on_click(cx.listener(move |app, _, _, cx| app.set_base(branch.clone(), cx)))
-                    .child(b.name.clone())
             }))
             .into_any_element()
     }

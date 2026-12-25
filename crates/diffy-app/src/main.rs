@@ -23,6 +23,7 @@ fn main() {
                 cx.new(|cx| {
                     let mut app = DiffyApp::new();
                     app.start_ticker(cx);
+                    app.load_reviewers(cx);
                     app
                 })
             },

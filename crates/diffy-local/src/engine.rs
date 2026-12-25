@@ -17,6 +17,15 @@ pub struct Engine {
     root: PathBuf,
 }
 
+/// Someone who can review: "api" or a CLI, with the reason when it can't be used right now.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ReviewerOption {
+    pub name: String,
+    pub label: String,
+    pub available: bool,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ReviewRequest {
     pub repo: PathBuf,
@@ -39,7 +48,7 @@ impl ReviewRequest {
             base: p.base.clone(),
             head: "HEAD".into(),
             branch: None,
-            reviewer: None,
+            reviewer: p.reviewer.clone(),
             written_with: None,
             project_written_with: p.written_with.clone(),
         }
@@ -138,18 +147,31 @@ impl Engine {
     /// Who wrote the change under review: commit markers, else the project's setting, else the pick.
     /// No model calls and no CLI checks, so it takes a second or two.
     pub fn detect_authors(&self, req: &mut ReviewRequest) -> Result<Authorship> {
+        let mut args = vec!["--detect-only".to_string()];
+        args.extend(req.args());
+        parse_authorship(&self.query(&args).context("detecting authorship failed")?, req)
+    }
+
+    /// Everyone who can review, and whether they can right now (installed, logged in, API key set).
+    /// No model calls; takes a few seconds.
+    pub fn reviewers(&self) -> Result<Vec<ReviewerOption>> {
+        let stdout = self.query(&["--list-reviewers".to_string()]).context("listing reviewers failed")?;
+        serde_json::from_str(stdout.trim()).with_context(|| format!("no reviewer list in:\n{stdout}"))
+    }
+
+    /// Run the engine for a quick answer on stdout.
+    fn query(&self, args: &[String]) -> Result<String> {
         let out = Command::new("pnpm")
             .current_dir(&self.root)
-            .args(["--silent", "-F", "@diffy/local-run", "start", "--", "--detect-only"])
-            .args(req.args())
+            .args(["--silent", "-F", "@diffy/local-run", "start", "--"])
+            .args(args)
             .stdin(Stdio::null())
             .output()
             .context("starting pnpm (is it installed and on PATH?)")?;
         if !out.status.success() {
-            let said = String::from_utf8_lossy(&out.stderr);
-            bail!("detecting authorship failed: {}", failure_reason(&said).unwrap_or("no message"));
+            bail!("{}", failure_reason(&String::from_utf8_lossy(&out.stderr)).unwrap_or("the engine stopped without a message"));
         }
-        parse_authorship(&String::from_utf8_lossy(&out.stdout), req)
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 }
 

@@ -5,7 +5,8 @@ import { normalizeSeverity, SEVERITIES, SEVERITY_ICON, SEVERITY_LABEL, type Find
 
 export function reviewedByLine(reviewer: Reviewer, authorship?: Authorship): string {
   const label = DRIVERS[reviewer.cli]?.label ?? reviewer.cli;
-  const by = `reviewed by ${label} (${reviewer.family} ${reviewer.models.large})`;
+  const spent = (reviewer.insteadOf ?? []).map((c) => ` · ${DRIVERS[c]?.label ?? c} is out of quota`).join("");
+  const by = `reviewed by ${label} (${reviewer.family} ${reviewer.models.large})${spent}`;
   if (!reviewer.authorsKnown || !authorship) return `${by} · author unknown`;
   const why = authorship.source === "detected" ? `detected: ${authorship.evidence.length} marker${authorship.evidence.length === 1 ? "" : "s"}` : authorship.source;
   return `${by} · code by ${authorship.families.join(" + ")} (${why})${reviewer.sameFamily ? " · same family" : ""}`;

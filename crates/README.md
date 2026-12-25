@@ -25,6 +25,8 @@ diffy review shop api                   # by name or path; spends model tokens
 diffy review                            # the project you are in
 diffy review --all --json               # one JSON line per project
 diffy review shop --reviewer devin      # force a reviewer: auto (default), api, claude-code, codex, copilot, devin
+diffy reviewers                         # who can review here, and why the others can't
+diffy review-with shop codex            # always use this reviewer for the project (auto: pick each time)
 diffy review shop --written-with openai # who wrote it, when the commits don't say
 diffy written-with shop anthropic       # remember that for the project (none: forget)
 diffy remove api                        # unregisters; the repo is left alone
@@ -42,6 +44,7 @@ cargo run --release -p diffy-app
 
 - **Add projects…** opens a folder picker, and you can pick several at once.
 - **HEAD vs main ▾** picks the base branch.
+- **Reviewer: Auto ▾** picks who reviews this project: automatic, one CLI, or your API keys. Reviewers that can't be used right now show why. The choice is saved with the project.
 - **Run review** first checks who wrote the change. If the commits don't say and the project has no setting, it asks (Anthropic, OpenAI, Google, Cognition or Don't know, with "Remember for this project"). Then it shows the engine's progress live, and the findings, most severe first, under a line saying who reviewed. Different projects can review at the same time, one review per project.
 
 ### Tabs

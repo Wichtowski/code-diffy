@@ -17,7 +17,7 @@ import {
   type Usage,
 } from "@diffy/core";
 import { createSqliteStore } from "@diffy/store-sqlite";
-import { authorsOf, checkClis, pickReviewer, readCommits } from "./reviewer.ts";
+import { authorsOf, checkClis, pickReviewer, readCommits, withFallback } from "./reviewer.ts";
 
 /** "api": API keys as configured (DIFFY_PROVIDER); "auto": a CLI from another model family; or a named CLI. */
 export type ReviewerChoice = "auto" | "api" | CliName;
@@ -80,9 +80,14 @@ export async function runLocal(o: LocalTarget & {
   const { source, headSha, baseSha, fromSha, authors } = await range(o);
   let authorship: Authorship;
   let reviewer: Reviewer | undefined;
+  let nextReviewer: (spent: CliName[]) => Reviewer | null = () => null;
   const choice = o.reviewer ?? "api";
   if (choice !== "api" && !o.providers) {
-    const picked = pickReviewer({ env, ...authors, reviewer: choice, availability: await checkClis(env) });
+    const availability = await checkClis(env);
+    const pick = (spent: CliName[]) => pickReviewer({ env, ...authors, reviewer: choice, availability: availability.filter((a) => !spent.includes(a.name)) });
+    // A reviewer the user asked for is never swapped for another.
+    if (choice === "auto") nextReviewer = (spent) => pick(spent).reviewer;
+    const picked = pick([]);
     picked.warnings.forEach((w) => console.warn(`[diffy] ${w}`));
     if (picked.error) throw new Error(picked.error);
     authorship = picked.authorship;
@@ -93,11 +98,10 @@ export async function runLocal(o: LocalTarget & {
   }
   const paths = diffyPaths(env);
   const store = o.store ?? createSqliteStore(paths.dbPath);
-  const orgConfig = o.orgConfig ?? loadConfig(env, reviewer).config;
-  const providers = o.providers ?? createProviders(env, orgConfig.prices, reviewer ? [reviewer.cli] : []);
   const projectId = `local/${basename(source.root)}`;
 
   await store.upsertProject({ id: projectId, installationId: 0 });
+  const startedAt = Date.now();
   const started = await store.startReview({ projectId, prNumber: 0, headSha, trigger: "local" });
   if ("alreadyRunning" in started) throw new Error(`a local review of ${headSha.slice(0, 7)} is already running`);
 
@@ -111,20 +115,29 @@ export async function runLocal(o: LocalTarget & {
   try {
     await git(source.root, ["worktree", "add", "--detach", "--quiet", worktree, headSha]);
     added = true;
-    const { outcome } = await reviewWorkspace({
-      ws: Workspace.open(worktree),
-      projectId,
-      headSha,
-      fromSha,
-      briefSha: fromSha,
-      configRef: baseSha,
-      usageSink,
-      pr: { title: `local: ${o.base}..${o.head}`, body: "" },
-      orgConfig,
-      providers,
-      store,
-      workdir,
-    });
+    const attempt = async (r?: Reviewer) => {
+      reviewer = r;
+      const orgConfig = o.orgConfig ?? loadConfig(env, r).config;
+      const providers = o.providers ?? createProviders(env, orgConfig.prices, r ? [r.cli] : []);
+      const { outcome } = await reviewWorkspace({
+        ws: Workspace.open(worktree),
+        projectId,
+        headSha,
+        fromSha,
+        briefSha: fromSha,
+        configRef: baseSha,
+        usageSink,
+        pr: { title: `local: ${o.base}..${o.head}`, body: "" },
+        orgConfig,
+        providers,
+        store,
+        workdir,
+      });
+      const limit = r && outcome.status === "incomplete" ? (providers[r.cli]?.outOfQuota?.() ?? null) : null;
+      return { outcome, limit };
+    };
+    const outcome = reviewer ? await withFallback(reviewer, nextReviewer, attempt) : (await attempt()).outcome;
+    if (reviewer?.insteadOf) outcome.durationMs = Date.now() - startedAt;
     // A skipped review made no model calls, so nobody reviewed it.
     if (reviewer && outcome.usage.length) outcome.reviewer = reviewer;
     outcome.authorship = authorship;

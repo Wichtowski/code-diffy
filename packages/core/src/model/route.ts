@@ -2,7 +2,15 @@ import type { Tier } from "../config.ts";
 import { normaliseModelId, type Catalogue, type Family } from "./catalogue.ts";
 import { CLI_NAMES, type CliName } from "./provider.ts";
 
-export type Reviewer = { cli: CliName; family: Family; models: Record<Tier, string>; sameFamily: boolean; authorsKnown: boolean };
+export type Reviewer = {
+  cli: CliName;
+  family: Family;
+  models: Record<Tier, string>;
+  sameFamily: boolean;
+  authorsKnown: boolean;
+  /** CLIs that came first but had hit their usage limit. */
+  insteadOf?: CliName[];
+};
 
 export const DEFAULT_PREFERENCE: CliName[] = ["codex", "claude-code", "copilot", "devin"];
 

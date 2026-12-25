@@ -1,10 +1,13 @@
 import {
   chooseReviewer,
+  createProviders,
   detectAuthors,
   DRIVERS,
   enabledClis,
   git,
   loadCatalogue,
+  loadConfig,
+  MODEL_ROLES,
   parsePreference,
   resolveAuthorship,
   type Authorship,
@@ -27,6 +30,39 @@ export async function readCommits(repo: string, fromSha: string, headSha: string
       const [sha = "", author = "", email = "", message = ""] = r.split("\0");
       return { sha, author, email, message: message.trim() };
     });
+}
+
+/** Every reviewer the user can pick, and why the others can't be used right now. */
+export async function listReviewers(env: NodeJS.ProcessEnv, clis = checkClis(env)) {
+  const { config } = loadConfig(env);
+  const keys = createProviders(env, config.prices);
+  const missing = [...new Set(MODEL_ROLES.map((r) => config.models[r].provider))].filter((p) => !keys[p]);
+  return [
+    ...(await clis).map((a) => ({ name: a.name as string, label: DRIVERS[a.name].label, available: a.installed && a.loggedIn, reason: a.reason })),
+    { name: "api", label: "API keys", available: !missing.length, reason: missing.length ? `no API key set for ${missing.join(", ")}` : undefined },
+  ];
+}
+
+/**
+ * Review with `first`; while a reviewer turns out to be out of quota, go on to the one `next` gives.
+ * `attempt` reports the usage limit that stopped it, if one did.
+ */
+export async function withFallback<T>(
+  first: Reviewer,
+  next: (spent: CliName[]) => Reviewer | null,
+  attempt: (r: Reviewer) => Promise<{ outcome: T; limit: string | null }>,
+): Promise<T> {
+  let reviewer = first;
+  const spent: CliName[] = [];
+  for (;;) {
+    const { outcome, limit } = await attempt(reviewer);
+    if (limit === null) return outcome;
+    spent.push(reviewer.cli);
+    const other = next(spent);
+    if (!other) return outcome;
+    console.warn(`[diffy] ${DRIVERS[reviewer.cli].label} is out of quota, trying ${DRIVERS[other.cli].label}: ${limit}`);
+    reviewer = { ...other, insteadOf: [...spent] };
+  }
 }
 
 /** Availability of every enabled CLI (version, login), checked in parallel. */

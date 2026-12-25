@@ -1,7 +1,7 @@
-//! The Review tab: "who wrote this?" prompt, and the run's progress or outcome.
+//! The reviewer picker and the Review tab: "who wrote this?" prompt, and the run's progress or outcome.
 
 use diffy_local::outcome::Layer;
-use diffy_local::{Project, ReviewOutcome, Severity};
+use diffy_local::{Project, ReviewOutcome, ReviewerOption, Severity};
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, div,
     prelude::FluentBuilder, rgb,
@@ -10,7 +10,42 @@ use gpui::{
 use crate::app::{AUTHOR_CHOICES, DiffyApp, Run};
 use crate::widgets::*;
 
+/// What a reviewer's row says: its name, and why it can't be picked.
+fn reviewer_row(r: &ReviewerOption) -> String {
+    match &r.reason {
+        Some(reason) if !r.available && reason.starts_with(&r.label) => reason.clone(),
+        Some(reason) if !r.available => format!("{} · {reason}", r.label),
+        _ => r.label.clone(),
+    }
+}
+
 impl DiffyApp {
+    /// The project's reviewer as the header shows it (its plain name until the engine has listed the labels).
+    pub(crate) fn reviewer_label(&self, project: &Project) -> String {
+        let Some(name) = &project.reviewer else { return "Auto".into() };
+        let known = self.reviewers.iter().flatten().flatten().find(|r| r.name == *name);
+        known.map_or_else(|| name.clone(), |r| r.label.clone())
+    }
+
+    pub(crate) fn render_reviewer_picker(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
+        let auto = picker_row("reviewer-auto", "Auto · someone whose model family didn't write the change", project.reviewer.is_none())
+            .on_click(cx.listener(|app, _, _, cx| app.set_reviewer(None, cx)));
+        let list = picker("reviewer-picker").child(auto);
+        match &self.reviewers {
+            None => list.child(div().px_2().py_1().child(placeholder("Checking who is logged in…"))),
+            Some(Err(e)) => list.child(div().px_2().py_1().text_color(rgb(DANGER)).child(e.clone())),
+            Some(Ok(reviewers)) => list.children(reviewers.iter().enumerate().map(|(ix, r)| {
+                let row = picker_row(("reviewer", ix), reviewer_row(r), project.reviewer.as_ref() == Some(&r.name));
+                if !r.available {
+                    return row.text_color(rgb(MUTED)).cursor_default();
+                }
+                let name = r.name.clone();
+                row.on_click(cx.listener(move |app, _, _, cx| app.set_reviewer(Some(name.clone()), cx)))
+            })),
+        }
+        .into_any_element()
+    }
+
     pub(crate) fn render_review(&self, project: &Project, cx: &mut Context<Self>) -> AnyElement {
         let author_row = self.author_prompt.as_ref().filter(|p| p.project == project.name).map(|p| {
             let remember = p.remember;
@@ -179,4 +214,19 @@ fn severity_style(s: Severity) -> (&'static str, Hsla) {
         Severity::Cosmetic => 0x9399b2,
     };
     (s.label(), rgb(c).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reviewer_rows_say_why_a_reviewer_is_unavailable() {
+        let row = |label: &str, available, reason: Option<&str>| {
+            reviewer_row(&ReviewerOption { name: "x".into(), label: label.into(), available, reason: reason.map(Into::into) })
+        };
+        assert_eq!(row("Codex", true, None), "Codex");
+        assert_eq!(row("Devin", false, Some("Devin is not logged in")), "Devin is not logged in");
+        assert_eq!(row("API keys", false, Some("no API key set for openai")), "API keys · no API key set for openai");
+    }
 }

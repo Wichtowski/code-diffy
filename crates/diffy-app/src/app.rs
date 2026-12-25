@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use diffy_local::git::{self, Branch};
 use diffy_local::github::{GhCli, GitHub, PrDetail, PullRequest};
-use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest};
+use diffy_local::{Engine, Project, Registry, ReviewOutcome, ReviewRequest, ReviewerOption};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder, px, rgb,
@@ -37,7 +37,10 @@ pub(crate) struct DiffyApp {
     pub(crate) detecting: HashSet<String>,
     pub(crate) snapshots: HashMap<String, Snapshot>,
     pub(crate) gh: Arc<dyn GitHub>,
-    base_picker_open: bool,
+    /// The list open under the header, if any.
+    picker: Option<Picker>,
+    /// Who can review on this machine; `None` until the engine first answers.
+    pub(crate) reviewers: Option<Result<Vec<ReviewerOption>, String>>,
     /// Commits carry no AI markers: ask who wrote the change before reviewing this project.
     pub(crate) author_prompt: Option<AuthorPrompt>,
     pub(crate) error: Option<String>,
@@ -47,6 +50,12 @@ pub(crate) struct DiffyApp {
     pub(crate) pr_details: HashMap<(String, u64), Result<PrDetail, String>>,
     /// Run key of the latest review of each PR, so a newer push or a new base shows it as outdated.
     pub(crate) latest_pr_head: HashMap<(String, u64), String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Picker {
+    Base,
+    Reviewer,
 }
 
 pub(crate) struct AuthorPrompt {
@@ -79,7 +88,8 @@ impl DiffyApp {
             detecting: HashSet::new(),
             snapshots: HashMap::new(),
             gh: Arc::new(GhCli::default()),
-            base_picker_open: false,
+            picker: None,
+            reviewers: None,
             author_prompt: None,
             error,
             tab: None,
@@ -124,7 +134,7 @@ impl DiffyApp {
         // Refresh now: GitHub data is only fetched for the selected project.
         self.snapshots.entry(name.clone()).or_default().fetched_at = None;
         self.selected = Some(name);
-        self.base_picker_open = false;
+        self.picker = None;
         self.tab = None;
         self.selected_pr = None;
         cx.notify();
@@ -320,7 +330,7 @@ impl DiffyApp {
         self.runs.retain(|(p, _), _| *p != name);
         self.latest_by_project.remove(&name);
         self.snapshots.remove(&name);
-        self.base_picker_open = false;
+        self.picker = None;
         self.selected = self.registry.projects().first().map(|p| p.name.clone());
         cx.notify();
     }
@@ -334,7 +344,48 @@ impl DiffyApp {
                 Err(e) => self.error = Some(format!("{e:#}")),
             }
         }
-        self.base_picker_open = false;
+        self.picker = None;
+        cx.notify();
+    }
+
+    /// Open a header list, or close it if it is the open one.
+    fn toggle_picker(&mut self, picker: Picker, cx: &mut Context<Self>) {
+        self.picker = (self.picker != Some(picker)).then_some(picker);
+        // Logins and CLI versions change while the app runs, so look again each time.
+        if self.picker == Some(Picker::Reviewer) {
+            self.load_reviewers(cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn load_reviewers(&mut self, cx: &mut Context<Self>) {
+        let Ok(engine) = self.engine.clone() else { return };
+        run_in_background(
+            cx,
+            move || engine.reviewers().map_err(|e| format!("{e:#}")),
+            |app, r, cx| {
+                app.reviewers = Some(r);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Who reviews the selected project from now on; `None` picks automatically.
+    pub(crate) fn set_reviewer(&mut self, reviewer: Option<String>, cx: &mut Context<Self>) {
+        if let Some(name) = self.selected.clone()
+            && self.reload()
+        {
+            match self.registry.set_reviewer(&name, reviewer.as_deref()) {
+                // A review waiting for "who wrote this?" has not started yet, so it follows the change.
+                Ok(()) => {
+                    if let Some(p) = self.author_prompt.as_mut().filter(|p| p.project == name) {
+                        p.request.reviewer = reviewer;
+                    }
+                }
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
+        }
+        self.picker = None;
         cx.notify();
     }
 
@@ -584,10 +635,11 @@ impl DiffyApp {
                             .max_w(px(280.))
                             .overflow_hidden()
                             .text_ellipsis()
-                            .on_click(cx.listener(|app, _, _, cx| {
-                                app.base_picker_open = !app.base_picker_open;
-                                cx.notify();
-                            })),
+                            .on_click(cx.listener(|app, _, _, cx| app.toggle_picker(Picker::Base, cx))),
+                    )
+                    .child(
+                        button("reviewer", format!("Reviewer: {} ▾", self.reviewer_label(&project)), false)
+                            .on_click(cx.listener(|app, _, _, cx| app.toggle_picker(Picker::Reviewer, cx))),
                     )
                     .child(
                         button("run", if running { "Reviewing…" } else { "Run review" }, !running)
@@ -614,7 +666,10 @@ impl DiffyApp {
             .p_6()
             .overflow_hidden()
             .child(header)
-            .when(self.base_picker_open, |d| d.child(self.render_base_picker(&project, cx)))
+            .children(self.picker.map(|p| match p {
+                Picker::Base => self.render_base_picker(&project, cx),
+                Picker::Reviewer => self.render_reviewer_picker(&project, cx),
+            }))
             .child(tabs)
             .child(div().flex_1().flex().flex_col().overflow_hidden().child(body))
             .into_any_element()

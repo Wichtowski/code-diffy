@@ -175,3 +175,19 @@ test("a CLI that exits without reading a large prompt on stdin is an error, not 
   assert.equal(r.stopReason, "error");
   assert.match(r.error ?? "", /exited 4/);
 });
+
+test("a usage limit is remembered: later sessions fail at once without starting the CLI", async () => {
+  for (const message of ["You\u2019ve hit your usage limit. Try again at 2:38 PM.", "You've hit your session limit \u00b7 resets 3:45pm", "You've hit your Opus limit \u00b7 resets 3:45pm"]) {
+    const p = createCliProvider(driver({ stderr: message, exitCode: 1 }), opts());
+    assert.equal(p.outOfQuota!(), null);
+    await p.runAgent(req);
+    assert.equal(p.outOfQuota!(), message);
+    const started = sessions.length;
+    const again = await p.runAgent(req);
+    assert.equal(sessions.length, started);
+    assert.equal(again.error, `Test CLI: ${message}`);
+  }
+  const other = createCliProvider(driver({ stderr: "context limit exceeded", exitCode: 1 }), opts());
+  await other.runAgent(req);
+  assert.equal(other.outOfQuota!(), null);
+});

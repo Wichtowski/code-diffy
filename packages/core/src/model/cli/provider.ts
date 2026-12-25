@@ -33,6 +33,9 @@ function errorTail(lines: string[], secrets: string[]): string {
   return s.length > ERROR_MAX ? `…${s.slice(-ERROR_MAX)}` : s;
 }
 
+/** Codex: "You've hit your usage limit"; Claude Code: "You've hit your session | weekly | Opus | Sonnet limit". */
+const USAGE_LIMIT = /usage limit|hit your (\w+ )?limit|\bquota\b/i;
+
 type Ending = "exited" | "submitted" | "over_budget" | "timeout";
 
 /**
@@ -42,6 +45,8 @@ type Ending = "exited" | "submitted" | "over_budget" | "timeout";
  */
 export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore; timeoutMs: number; graceMs?: number; logDir?: string }): ModelProvider {
   const graceMs = opts.graceMs ?? 10_000;
+  /** Set by the first session that hits the usage limit; later ones fail at once instead of starting the CLI again. */
+  let limit: string | null = null;
 
   async function session<T>(req: AgentRequest<T>): Promise<AgentResult<T>> {
     const bridge = await startBridge(req);
@@ -114,6 +119,7 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
       const said = driver.parseError?.(stdout);
       const tail = errorTail(said ? [said] : stderr, [new URL(bridge.url).pathname.slice(1), bridge.token]);
       if (exit.error) return { output: null, stopReason: "error", error: `${driver.label} could not start: ${exit.error}`, usage: usage() };
+      if (exit.code !== 0 && USAGE_LIMIT.test(tail)) limit = tail;
       if (exit.code !== 0) return { output: null, stopReason: "error", error: `${driver.label} exited ${exit.code}${tail ? `: ${tail}` : ""}`, usage: usage() };
       return { output: null, stopReason: "error", error: `${driver.label} stopped without submitting${tail ? `: ${tail}` : ""}`, usage: usage() };
     } catch (e) {
@@ -131,7 +137,9 @@ export function createCliProvider(driver: CliDriver, opts: { sessions: Semaphore
 
   return {
     name: driver.name,
-    runAgent: (req) => opts.sessions.run(() => session(req)),
+    runAgent: (req) =>
+      opts.sessions.run(async () => (limit === null ? session(req) : { output: null, stopReason: "error", error: `${driver.label}: ${limit}`, usage: [] })),
+    outOfQuota: () => limit,
     async structured<T>(req: StructuredRequest<T>) {
       // API providers enforce the schema natively; a CLI model must be told the answer goes through the tool.
       const system = [...req.system, { text: STRUCTURED_INSTRUCTION }];

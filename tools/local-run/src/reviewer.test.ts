@@ -4,8 +4,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { reviewedByLine, type Availability, type Commit } from "@diffy/core";
-import { pickReviewer, readCommits } from "./reviewer.ts";
+import { reviewedByLine, type Availability, type CliName, type Commit, type Reviewer } from "@diffy/core";
+import { listReviewers, pickReviewer, readCommits, withFallback } from "./reviewer.ts";
 
 const up = (name: Availability["name"]): Availability => ({ name, installed: true, loggedIn: true, version: "9.9.9" });
 const down = (name: Availability["name"], reason: string): Availability => ({ name, installed: true, loggedIn: false, version: "9.9.9", reason });
@@ -86,4 +86,40 @@ test("a broken DIFFY_CLI_MODELS is reported and the default models still review"
   const r = pickReviewer({ env: { DIFFY_CLI_MODELS: "{oops" }, commits: [], reviewer: "auto", availability: [up("codex")] });
   assert.match(r.warnings.join(), /DIFFY_CLI_MODELS is not valid JSON/);
   assert.equal(r.reviewer?.cli, "codex");
+});
+
+const reviewerFor = (cli: CliName): Reviewer => ({ cli, family: "openai", models: { small: "s", medium: "m", large: "l" }, sameFamily: false, authorsKnown: true });
+
+test("a reviewer out of quota is replaced by the next one, and the result says so", async () => {
+  const left: CliName[] = ["codex", "claude-code", "devin"];
+  const tried: Reviewer[] = [];
+  const next = (spent: CliName[]) => left.filter((c) => !spent.includes(c)).map(reviewerFor)[0] ?? null;
+  const run = (working: CliName | null) =>
+    withFallback(reviewerFor("codex"), next, async (r) => {
+      tried.push(r);
+      return { outcome: r, limit: r.cli === working ? null : "You've hit your usage limit" };
+    });
+  const r = await run("devin");
+  assert.equal(r.cli, "devin");
+  assert.deepEqual(r.insteadOf, ["codex", "claude-code"]);
+  assert.match(reviewedByLine(r), /^reviewed by Devin .* · Codex is out of quota · Claude Code is out of quota · /);
+
+  tried.length = 0;
+  assert.equal((await run("codex")).insteadOf, undefined);
+  assert.equal(tried.length, 1);
+
+  // Everyone is out of quota: each is tried once and the last failure is the result.
+  tried.length = 0;
+  assert.equal((await run(null)).cli, "devin");
+  assert.deepEqual(tried.map((t) => t.cli), left);
+});
+
+test("listReviewers says who can review and why the others can't", async () => {
+  const clis = Promise.resolve([up("codex"), down("devin", "Devin is not logged in")]);
+  assert.deepEqual(await listReviewers({ DIFFY_PROVIDER: "anthropic", OPENAI_API_KEY: "k" }, clis), [
+    { name: "codex", label: "Codex", available: true, reason: undefined },
+    { name: "devin", label: "Devin", available: false, reason: "Devin is not logged in" },
+    { name: "api", label: "API keys", available: false, reason: "no API key set for anthropic" },
+  ]);
+  assert.equal((await listReviewers({ OPENAI_API_KEY: "k" }, clis)).at(-1)!.available, true);
 });

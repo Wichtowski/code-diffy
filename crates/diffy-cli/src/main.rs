@@ -15,6 +15,8 @@ struct Cli {
     command: Cmd,
 }
 
+const REVIEWERS: [&str; 6] = ["auto", "api", "claude-code", "codex", "copilot", "devin"];
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Register the git repository containing PATH as a project.
@@ -42,6 +44,14 @@ enum Cmd {
         #[arg(required = true, value_parser = ["anthropic", "openai", "google", "cognition", "xai", "other", "none"])]
         families: Vec<String>,
     },
+    /// List who can review, and why the others can't right now.
+    Reviewers,
+    /// Always review a project with one reviewer, e.g. `diffy review-with shop codex`. `auto` picks each time.
+    ReviewWith {
+        name: String,
+        #[arg(value_parser = REVIEWERS)]
+        reviewer: String,
+    },
     /// Review projects by name or path. With none given, reviews the project you are in. Spends model tokens.
     Review {
         projects: Vec<String>,
@@ -56,8 +66,8 @@ enum Cmd {
         /// Print one JSON document per project, one per line.
         #[arg(long)]
         json: bool,
-        /// Who reviews: auto (a CLI from another model family), api (API keys), or a CLI.
-        #[arg(long, value_parser = ["auto", "api", "claude-code", "codex", "copilot", "devin"])]
+        /// Who reviews this time: auto (a CLI from another model family), api (API keys), or a CLI.
+        #[arg(long, value_parser = REVIEWERS)]
         reviewer: Option<String>,
         /// Who wrote the change, when commits don't say (comma-separated families).
         #[arg(long, value_delimiter = ',')]
@@ -107,6 +117,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 None => println!("{name}: authorship comes from commit markers only"),
             }
         }
+        Cmd::Reviewers => {
+            for r in Engine::locate()?.reviewers()? {
+                println!("{} {:12} {}", if r.available { "✓" } else { "✗" }, r.name, r.reason.unwrap_or(r.label));
+            }
+        }
+        Cmd::ReviewWith { name, reviewer } => {
+            let fixed = (reviewer != "auto").then_some(reviewer.as_str());
+            reg.set_reviewer(&name, fixed)?;
+            match fixed {
+                Some(r) => println!("{name} is reviewed with {r}"),
+                None => println!("{name}: the reviewer is picked for each review"),
+            }
+        }
         Cmd::Review { projects, all, base, head, json, reviewer, written_with } => {
             let targets = pick(&reg, &projects, all)?;
             let engine = Engine::locate()?;
@@ -115,7 +138,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 let req = ReviewRequest {
                     base: base.clone().unwrap_or_else(|| p.base.clone()),
                     head: head.clone(),
-                    reviewer: reviewer.clone(),
+                    reviewer: reviewer.clone().or_else(|| p.reviewer.clone()),
                     written_with: written_with.clone(),
                     ..ReviewRequest::for_project(&p)
                 };
